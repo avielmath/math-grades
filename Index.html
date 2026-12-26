@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מתמטיקה: ציונים ומבחנים</title>
+<style>
+:root{color-scheme:light dark;--bg:#f7f9fc;--line:#dbe4f0;--card:#fff;--ink:#14233b;--accent:#2450b2}
+@media(prefers-color-scheme:dark){:root{--bg:#101a2c;--line:#1d2b45;--card:#17233a;--ink:#e8eefb;--accent:#8fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Arial,sans-serif;color:var(--ink);background:var(--bg) linear-gradient(var(--line) 1px,transparent 1px) 0 0/24px 24px;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px)}
+main{max-width:760px;margin:auto;padding:16px}
+h1{color:var(--accent);margin:12px 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:12px}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--accent);border-radius:6px;padding:8px}
+input,textarea{width:100%;margin-bottom:8px}
+button{cursor:pointer}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.row span{flex:1}
+#msg{min-height:1.4em;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>√x מתמטיקה: ציונים ומבחנים</h1>
+<p id="msg" role="status"></p>
+<div id="app"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script>
+const sb = supabase.createClient('https://zwtctovejlbpmrqlnobl.supabase.co', 'sb_publishable_vIwTqAcq44W9mFqT3tpc3A_Qjw2jWZE');
+const CLASSES = ['ט','י','יא','יב'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const say = t => ['msg','msg2'].forEach(i => $(i) && ($(i).textContent = t));
+const options = CLASSES.map(c => `<option>${c}</option>`).join('');
+let me;
+
+async function call(body) {
+  const { data, error } = await sb.functions.invoke('school', { body });
+  if (!error) return data;
+  let text = error.message;
+  try { text = (await error.context.json()).error || text; } catch {}
+  say('שגיאה: ' + text);
+  return null;
+}
+
+async function start() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return loginView();
+  const { data, error } = await sb.from('profiles').select('*').eq('id', session.user.id).single();
+  if (error) { say(`לא ניתן לטעון את הפרופיל: ${error.code} ${error.message}`); return logoutButton(); }
+  me = data;
+  if (me.must_change) return passwordView();
+  me.role === 'admin' ? adminView() : studentView();
+}
+
+function logoutButton() {
+  const b = document.createElement('button');
+  b.textContent = 'יציאה';
+  b.onclick = async () => { await sb.auth.signOut({ scope: 'local' }); location.reload(); };
+  $('app').prepend(b);
+}
+
+function loginView() {
+  $('app').innerHTML = `<section><form id="f">
+    <label>שם משתמש<input id="u" dir="ltr" autocapitalize="none" autocomplete="username" required></label>
+    <label>סיסמה<input id="p" type="password" dir="ltr" autocomplete="current-password" required></label>
+    <button>כניסה</button></form></section>`;
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    const u = $('u').value.trim();
+    const { error } = await sb.auth.signInWithPassword({
+      email: u.includes('@') ? u : u + '@school.example.com', password: $('p').value });
+    if (error) return say('שם משתמש או סיסמה שגויים');
+    say(''); start();
+  };
+}
+
+function passwordView() {
+  $('app').innerHTML = `<section><form id="f"><h2>בחירת סיסמה אישית</h2>
+    <input id="a" type="password" minlength="6" placeholder="סיסמה חדשה (6 תווים לפחות)" required>
+    <input id="b" type="password" placeholder="שוב, לאימות" required>
+    <button>שמור סיסמה</button></form></section>`;
+  logoutButton();
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    const password = $('a').value;
+    if (password !== $('b').value) return say('הסיסמאות לא זהות');
+    const { data: { user } } = await sb.auth.getUser();
+    if (!await call({ action: 'change_password', password })) return;
+    await sb.auth.signInWithPassword({ email: user.email, password });
+    say('הסיסמה נשמרה'); start();
+  };
+}
+
+async function studentView() {
+  const { data, error } = await sb.from('results').select('*').eq('student_id', me.id).order('created_at', { ascending: false });
+  if (error) return say(error.message);
+  $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
+    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b>${r.score ?? '—'}</b>
+     ${r.file_path ? `<button data-path="${esc(r.file_path)}">צפייה</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
+  logoutButton();
+  document.querySelectorAll('[data-path]').forEach(b => b.onclick = async () => {
+    const w = window.open();
+    const { data, error } = await sb.storage.from('exams').createSignedUrl(b.dataset.path, 120);
+    if (error) { w?.close(); return say(error.message); }
+    w ? w.location = data.signedUrl : location.href = data.signedUrl;
+  });
+}
+
+async function adminView() {
+  const { data, error } = await sb.from('profiles').select('*').eq('role', 'student').order('username');
+  if (error) return say(error.message);
+  const groups = CLASSES.map(c => [c, data.filter(s => s.class_name === c)]).filter(g => g[1].length);
+  $('app').innerHTML = `<section><h2>הוספת תלמידים</h2>
+      <select id="cls">${options}</select>
+      <textarea id="names" rows="5" placeholder="שם מלא אחד בכל שורה"></textarea>
+      <button id="add">צור חשבונות</button></section>` +
+    groups.map(([c, list]) => `<section><details><summary>כיתה ${c} (${list.length})</summary>` +
+      list.map(s => `<div class="row"><b dir="ltr">${esc(s.username)}</b><span>${esc(s.full_name)}${s.must_change ? ' (טרם בחר סיסמה)' : ''}</span>
+        <button data-a="reset" data-id="${s.id}">איפוס</button><button data-a="rename" data-id="${s.id}">שם</button>
+        <button data-a="delete" data-id="${s.id}">מחיקה</button></div>`).join('') + '</details></section>').join('') +
+    `<section><h2>העברת כיתה</h2>מכיתה <select id="from">${options}</select> לכיתה <select id="to">${options}</select> <button id="move">העבר</button></section>`;
+  nav(); logoutButton();
+
+  const run = async (body, button) => {
+    button.disabled = true; say('מבצע...');
+    const res = await call(body);
+    button.disabled = false;
+    if (res) say('בוצע');
+    adminView();
+  };
+  $('add').onclick = e => {
+    const names = $('names').value.split('\n').map(n => n.trim()).filter(Boolean);
+    if (names.length && confirm(`ליצור ${names.length} תלמידים בכיתה ${$('cls').value}?`))
+      run({ action: 'create', class_name: $('cls').value, names }, e.target);
+  };
+  $('move').onclick = e => {
+    if (confirm(`להעביר את כיתה ${$('from').value} לכיתה ${$('to').value}?`))
+      run({ action: 'move_class', from: $('from').value, to: $('to').value }, e.target);
+  };
+  document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+    const { a: action, id } = b.dataset;
+    const s = data.find(x => x.id === id);
+    if (action === 'rename') {
+      const full_name = prompt('שם חדש', s.full_name);
+      if (full_name) run({ action, id, full_name }, b);
+    } else if (confirm(`${action === 'delete' ? 'למחוק לצמיתות את' : 'לאפס סיסמה ל'} ${s.full_name}?`)) run({ action, id }, b);
+  });
+}
+
+function nav(){
+  const n=document.createElement('section'); n.className='row';
+  [['תלמידים',adminView],['העלאה',uploadView],['ציונים',gradesView]].forEach(([t,f])=>{
+    const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{say('');f();}; n.append(b);
+  });
+  $('app').prepend(n);
+}
+const students=async c=>(await sb.from('profiles').select('*').eq('role','student').eq('class_name',c).order('username')).data||[];
+
+async function uploadView(){
+  let pdf, bytes, N=0, starts=[], meta=[], list=[], taken=new Set(), cache={};
+  const skip=new Set();
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="k"><option>מבחן</option><option>בוחן</option></select>
+    <input id="t" placeholder="שם המבחן"><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
+    <input id="file" type="file" accept="application/pdf"></section><div id="cards"></div><button id="save">שמור הכול</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
+  nav(); logoutButton();
+  const page=i=>cache[i]||=(async()=>{
+    const p=await pdf.getPage(i+1), v=p.getViewport({scale:700/p.getViewport({scale:1}).width});
+    const c=document.createElement('canvas'); c.width=v.width; c.height=v.height;
+    await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
+    return c.toDataURL('image/jpeg',.7);
+  })();
+  const pages=j=>{const r=[];for(let i=starts[j];i<(starts[j+1]??N);i++)if(!skip.has(i))r.push(i);return r;};
+  const split=()=>{starts=[];meta=[];skip.clear();const k=Math.max(1,+$('n').value||1);for(let i=0;i<N;i+=k){starts.push(i);meta.push({});}draw();};
+  async function refresh(){
+    list=await students($('c').value);
+    const {data}=await sb.from('results').select('student_id').eq('title',$('t').value.trim());
+    taken=new Set((data||[]).map(r=>r.student_id)); draw();
+  }
+  function draw(){
+    $('cards').innerHTML=starts.map((s,j)=>{const m=meta[j]||={};return `<section data-j="${j}">
+      <b>${j+1}. ${pages(j).length} דפים ${m.saved?'✓ נשמר':''}</b>
+      <div style="height:220px;overflow:hidden"><img data-img="${pages(j)[0]??s}" style="width:100%;cursor:zoom-in"></div>
+      <select data-f="id"><option value="">בחר תלמיד</option>${list.map(x=>`<option value="${x.id}" ${m.id===x.id?'selected':''} ${taken.has(x.id)?'disabled':''}>${esc(x.full_name)}${taken.has(x.id)?' (קיים)':''}</option>`).join('')}</select>
+      <input data-f="score" type="number" min="0" max="100" placeholder="ציון" value="${m.score??''}">
+      ${j?'<button data-s="1">הדף הראשון שייך לקודם</button> <button data-s="-1">חסר לי דף מהקודם</button>':''}
+      <div class="row">${Array.from({length:(starts[j+1]??N)-s},(_,x)=>s+x).map(i=>`<div style="width:90px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
+        <button data-skip="${i}">${skip.has(i)?'החזר':'דלג'}</button>${i>s?`<button data-new="${i}">מבחן חדש</button>`:''}</div>`).join('')}</div></section>`;}).join('');
+    document.querySelectorAll('[data-img]').forEach(async el=>{el.src=await page(+el.dataset.img);el.onclick=()=>{
+      const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;overflow:auto;background:#000c;padding:16px';
+      d.innerHTML=`<img src="${el.src}" style="display:block;margin:auto;width:min(100%,900px)">`;d.onclick=()=>d.remove();document.body.append(d);};});
+  }
+  $('cards').oninput=e=>{const f=e.target.dataset.f;if(f)meta[e.target.closest('[data-j]').dataset.j][f]=e.target.value;};
+  $('cards').onclick=e=>{
+    const d=e.target.dataset, j=+e.target.closest('[data-j]')?.dataset.j;
+    if(!d.s&&!d.skip&&!d.new)return;
+    if(meta.some(m=>m.saved))return say('אחרי שמירה אי אפשר לשנות את החלוקה');
+    if(d.skip){const i=+d.skip;skip.has(i)?skip.delete(i):skip.add(i);}
+    if(d.new){starts.splice(j+1,0,+d.new);meta.splice(j+1,0,{});}
+    if(d.s){const x=+d.s;if(starts[j]+x<=starts[j-1]||starts[j]+x>=N)return;
+      for(let q=j;q<starts.length;q++)starts[q]+=x;
+      while(starts.at(-1)>=N){starts.pop();meta.pop();}}
+    draw();
+  };
+  $('c').onchange=()=>{meta.forEach(m=>delete m.id);refresh();};
+  $('t').onchange=refresh;
+  $('n').onchange=()=>pdf&&split();
+  $('k').onchange=()=>{$('n').value=$('k').value==='בוחן'?1:4;pdf&&split();};
+  $('file').onchange=async e=>{
+    const file=e.target.files[0];if(!file)return;
+    if(!window.pdfjsLib||!window.PDFLib)return say('רכיבי ה-PDF לא נטענו, רענן את הדף');
+    say('טוען...');
+    try{
+      pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+      bytes=await file.arrayBuffer();
+      pdf=await pdfjsLib.getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;
+      N=pdf.numPages;cache={};split();say(`נטענו ${N} דפים`);
+    }catch(err){say('שגיאה: '+err.message);}
+  };
+  $('save').onclick=async e=>{
+    const title=$('t').value.trim();
+    if(!title)return say('חסר שם מבחן');
+    const todo=meta.map((m,j)=>[m,j]).filter(([m,j])=>m.id&&!m.saved&&pages(j).length);
+    if(!todo.length)return say('אין מבחנים משויכים לשמירה');
+    if(new Set(todo.map(([m])=>m.id)).size<todo.length)return say('תלמיד שובץ פעמיים');
+    if(todo.some(([m])=>m.score&&(+m.score<0||+m.score>100)))return say('ציון חייב להיות בין 0 ל-100');
+    const missing=todo.filter(([m])=>!m.score).length;
+    if(missing&&!confirm(`ל-${missing} מבחנים אין ציון. לשמור?`))return;
+    e.target.disabled=true;
+    const errors=[];
+    try{
+      const src=await PDFLib.PDFDocument.load(bytes);
+      for(const [m,j] of todo){
+        say(`שומר מבחן ${j+1}...`);
+        const out=await PDFLib.PDFDocument.create();
+        (await out.copyPages(src,pages(j))).forEach(p=>out.addPage(p));
+        const blob=new Blob([await out.save()],{type:'application/pdf'});
+        const path=`${m.id}/${crypto.randomUUID()}.pdf`;
+        let {error}=await sb.storage.from('exams').upload(path,blob);
+        if(!error){
+          ({error}=await sb.from('results').insert({student_id:m.id,kind:$('k').value,title,score:m.score?+m.score:null,file_path:path}));
+          if(error)await sb.storage.from('exams').remove([path]);
+        }
+        if(error)errors.push(`מבחן ${j+1}: ${error.message}`);else m.saved=true;
+      }
+    }catch(err){errors.push(err.message);}
+    e.target.disabled=false;draw();
+    say(errors.length?errors.join(' | '):'הכול נשמר ✓');
+  };
+  refresh();
+}
+
+async function gradesView(){
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="table"></section>`;
+  nav(); logoutButton();
+  let list=[], all=[];
+  const draw=()=>{
+    const rows=all.filter(r=>r.title===$('t').value);
+    $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
+      <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}">
+      ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}</div>`;}).join(''):'אין עדיין מבחנים';
+  };
+  async function load(){
+    list=await students($('c').value);
+    const ids=list.map(s=>s.id);
+    all=ids.length?(await sb.from('results').select('*').in('student_id',ids).order('created_at',{ascending:false})).data||[]:[];
+    $('t').innerHTML=[...new Set(all.map(r=>r.title))].map(t=>`<option>${esc(t)}</option>`).join('');
+    draw();
+  }
+  $('c').onchange=load; $('t').onchange=draw;
+  $('table').onchange=async e=>{
+    const id=e.target.dataset.id, v=e.target.value, title=$('t').value;
+    if(v===''||+v<0||+v>100){say('ציון לא תקין, לא נשמר');return draw();}
+    const kind=all.find(r=>r.title===title).kind;
+    const {data,error}=await sb.from('results').upsert({student_id:id,title,kind,score:+v},{onConflict:'student_id,title'}).select().single();
+    if(error)return say(error.message);
+    all=all.filter(r=>r.id!==data.id).concat(data); say('נשמר ✓');
+  };
+  $('table').onclick=async e=>{
+    const id=e.target.dataset.view||e.target.dataset.del; if(!id)return;
+    const r=all.find(x=>x.student_id===id&&x.title===$('t').value);
+    if(e.target.dataset.view){
+      const w=window.open();
+      const {data,error}=await sb.storage.from('exams').createSignedUrl(r.file_path,120);
+      if(error){w?.close();return say(error.message);}
+      w?w.location=data.signedUrl:location.href=data.signedUrl;
+    }else if(confirm('להסיר את המבחן והציון מהתלמיד?')){
+      if(r.file_path){const {error}=await sb.storage.from('exams').remove([r.file_path]);if(error)return say(error.message);}
+      const {error}=await sb.from('results').delete().eq('id',r.id);
+      if(error)return say(error.message);
+      load();
+    }
+  };
+  load();
+}
+
+start();
+</script>
+</body>
+</html>
