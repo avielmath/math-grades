@@ -23,6 +23,8 @@ button{cursor:pointer}
 .two>summary{grid-column:1/-1}
 details.two:not([open]){display:block}
 @media(max-width:700px){.two{grid-template-columns:1fr}}
+input[type=checkbox]{width:auto;margin:0}
+#top{position:fixed;left:16px;bottom:16px;width:48px;height:48px;border-radius:50%;font-size:22px;z-index:5}
 #msg{min-height:1.4em;font-weight:600}
 </style>
 </head>
@@ -31,6 +33,7 @@ details.two:not([open]){display:block}
 <h1>מתמטיקה: ציונים ומבחנים</h1>
 <p id="msg" role="status"></p>
 <div id="app"></div>
+<button id="top" aria-label="חזרה למעלה" onclick="scrollTo({top:0,behavior:'smooth'})">↑</button>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
@@ -108,8 +111,9 @@ async function studentView() {
   const { data, error } = await sb.from('results').select('*').eq('student_id', me.id).order('created_at', { ascending: false });
   if (error) return say(error.message);
   const sols = Object.fromEntries(((await sb.from('solutions').select('*')).data || []).map(x => [x.title, x.file_path]));
+  const notes = Object.fromEntries(((await sb.from('notes').select('*')).data || []).map(n => [n.result_id, n.note]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
-    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
+    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${notes[r.id] ? `<br><small>הערה: ${esc(notes[r.id])}</small>` : ''}</span><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
      ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
   logoutButton();
@@ -199,6 +203,8 @@ async function uploadView(){
       <div style="aspect-ratio:2.12;overflow:hidden;border:1px solid var(--line)"><img data-img="${pages(j)[0]??s}" style="width:100%;cursor:zoom-in"></div>
       <select data-f="id"><option value="">בחר תלמיד</option>${list.map(x=>`<option value="${x.id}" ${m.id===x.id?'selected':''} ${taken.has(x.id)?'disabled':''}>${esc(x.full_name)}${taken.has(x.id)?' (קיים)':''}</option>`).join('')}</select>
       <input data-f="score" type="number" min="0" max="100" placeholder="ציון" value="${m.score??''}">
+      <input data-f="note" placeholder="הערה לתלמיד" value="${esc(m.note??'')}">
+      <label><input data-f="hidden" type="checkbox" ${m.hidden?'checked':''}> הסתר מהתלמיד</label><br>
       ${j?'<button data-s="1">הדף הראשון שייך לקודם</button> <button data-s="-1">חסר לי דף מהקודם</button>':''}
       <div class="row">${Array.from({length:(starts[j+1]??N)-s},(_,x)=>s+x).map(i=>`<div style="width:120px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
         <button data-skip="${i}">${skip.has(i)?'החזר':'דלג'}</button>${i>s?`<button data-new="${i}">מבחן חדש</button>`:''}</div>`).join('')}</div></section>`;}).join('');
@@ -206,7 +212,7 @@ async function uploadView(){
       const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;overflow:auto;background:#000c;padding:16px';
       d.innerHTML=`<img src="${el.src}" style="display:block;margin:auto;width:min(100%,900px)">`;d.onclick=()=>d.remove();document.body.append(d);};});
   }
-  $('cards').oninput=e=>{const f=e.target.dataset.f;if(f)meta[e.target.closest('[data-j]').dataset.j][f]=e.target.value;};
+  $('cards').oninput=e=>{const f=e.target.dataset.f;if(f)meta[e.target.closest('[data-j]').dataset.j][f]=e.target.type==='checkbox'?e.target.checked:e.target.value;};
   $('cards').onclick=e=>{
     const d=e.target.dataset, j=+e.target.closest('[data-j]')?.dataset.j;
     if(!d.s&&!d.skip&&!d.new)return;
@@ -254,8 +260,13 @@ async function uploadView(){
         const path=`${m.id}/${crypto.randomUUID()}.pdf`;
         let {error}=await sb.storage.from('exams').upload(path,blob);
         if(!error){
-          ({error}=await sb.from('results').insert({student_id:m.id,kind:$('k').value,title,score:m.score?+m.score:null,file_path:path}));
+          const added=await sb.from('results').insert({student_id:m.id,kind:$('k').value,title,score:m.score?+m.score:null,file_path:path}).select('id').single();
+          error=added.error;
           if(error)await sb.storage.from('exams').remove([path]);
+          else if(m.note?.trim()){
+            const n=await sb.from('notes').insert({result_id:added.data.id,note:m.note.trim(),hidden:!!m.hidden});
+            if(n.error)errors.push(`מבחן ${j+1} נשמר בלי ההערה: ${n.error.message}`);
+          }
         }
         if(error)errors.push(`מבחן ${j+1}: ${error.message}`);else m.saved=true;
       }
@@ -269,13 +280,15 @@ async function uploadView(){
 async function gradesView(){
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table" class="two"></section>`;
   nav(); logoutButton();
-  let list=[], all=[];
+  let list=[], all=[], notes={};
   const draw=()=>{
     solutionPanel();
     const rows=all.filter(r=>r.title===$('t').value);
     $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
       <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}" data-score>
-      ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}</div>`;}).join(''):'אין עדיין מבחנים';
+      ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}
+      <div style="flex-basis:100%;display:flex;gap:8px;align-items:center"><input style="margin:0" data-note="${s.id}" placeholder="הערה לתלמיד" value="${esc(notes[r?.id]?.note??'')}">
+      <label style="white-space:nowrap"><input type="checkbox" data-hide="${s.id}" ${notes[r?.id]?.hidden?'checked':''}> הסתר</label></div></div>`;}).join(''):'אין עדיין מבחנים';
   };
   const tint=()=>document.querySelectorAll('[data-score]').forEach(i=>{i.style.color=color(num(i.value));i.style.fontWeight=700;});
   new MutationObserver(tint).observe($('table'),{childList:true});
@@ -284,11 +297,23 @@ async function gradesView(){
     list=await students($('c').value);
     const ids=list.map(s=>s.id);
     all=ids.length?(await sb.from('results').select('*').in('student_id',ids).order('created_at',{ascending:false})).data||[]:[];
+    try{notes=Object.fromEntries((await everything('notes','result_id')).map(n=>[n.result_id,n]));}
+    catch(err){say('שגיאה בהערות (הרצת את 07-notes.sql?): '+err.message);}
     $('t').innerHTML=[...new Set(all.map(r=>r.title))].map(t=>`<option>${esc(t)}</option>`).join('');
     draw();
   }
   $('c').onchange=load; $('t').onchange=draw;
   $('table').onchange=async e=>{
+    const sid=e.target.dataset.note||e.target.dataset.hide;
+    if(sid){
+      const r=all.find(x=>x.student_id===sid&&x.title===$('t').value);
+      if(!r)return say('כדי להוסיף הערה, הזן קודם ציון');
+      const row=e.target.closest('.row');
+      const n={result_id:r.id,note:row.querySelector('[data-note]').value.trim(),hidden:row.querySelector('[data-hide]').checked};
+      const {error}=n.note?await sb.from('notes').upsert(n):await sb.from('notes').delete().eq('result_id',r.id);
+      if(error)return say('ההערה לא נשמרה: '+error.message);
+      notes[r.id]=n; return say('ההערה נשמרה ✓');
+    }
     const id=e.target.dataset.id, v=e.target.value, title=$('t').value;
     if(v===''||+v<0||+v>100){say('ציון לא תקין, לא נשמר');return draw();}
     const kind=all.find(r=>r.title===title).kind;
@@ -457,12 +482,12 @@ async function backup(e){
   const button=e.target; button.disabled=true;
   try{
     say('אוסף נתונים...');
-    const [people,results,bagrut,solutions]=await Promise.all([everything('profiles','id'),everything('results','id'),everything('bagrut','student_id'),everything('solutions','title')]);
+    const [people,results,bagrut,solutions,notes]=await Promise.all([everything('profiles','id'),everything('results','id'),everything('bagrut','student_id'),everything('solutions','title'),everything('notes','result_id')]);
     const who=Object.fromEntries(people.map(p=>[p.id,p]));
     const clean=s=>String(s).replace(/[\\/:*?"<>|]/g,'_');
     const zip=new JSZip();
     zip.file('students.csv',csv([['שם משתמש','שם','כיתה'],...people.filter(p=>p.role==='student').map(p=>[p.username,p.full_name,p.class_name])]));
-    zip.file('grades.csv',csv([['שם משתמש','שם','סוג','מבחן','ציון'],...results.map(r=>[who[r.student_id]?.username,who[r.student_id]?.full_name,r.kind,r.title,r.score])]));
+    zip.file('grades.csv',csv([['שם משתמש','שם','סוג','מבחן','ציון','הערה'],...results.map(r=>[who[r.student_id]?.username,who[r.student_id]?.full_name,r.kind,r.title,r.score,notes.find(n=>n.result_id===r.id)?.note])]));
     const keys=['level','35172',...CODES.slice(1).flatMap(c=>[c+'m',c+'e'])];
     zip.file('bagrut.csv',csv([['שם','כיתה',...keys],...bagrut.map(b=>[who[b.student_id]?.full_name,who[b.student_id]?.class_name,...keys.map(k=>b.data[k])])]));
     const files=[...results.filter(r=>r.file_path).map(r=>[r.file_path,`${clean(who[r.student_id]?.class_name)}/${clean(who[r.student_id]?.username+' '+who[r.student_id]?.full_name)}/${clean(r.title)}.pdf`]),
