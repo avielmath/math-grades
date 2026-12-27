@@ -178,10 +178,10 @@ async function uploadView(){
   const skip=new Set();
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="k"><option>מבחן</option><option>בוחן</option></select>
     <input id="t" placeholder="שם המבחן"><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
-    <input id="file" type="file" accept="application/pdf"></section><div id="cards"></div><button id="save">שמור הכול</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
+    <input id="file" type="file" accept="application/pdf"></section><div id="cards" class="two"></div><button id="save">שמור הכול</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
   nav(); logoutButton();
   const page=i=>cache[i]||=(async()=>{
-    const p=await pdf.getPage(i+1), v=p.getViewport({scale:700/p.getViewport({scale:1}).width});
+    const p=await pdf.getPage(i+1), v=p.getViewport({scale:1000/p.getViewport({scale:1}).width});
     const c=document.createElement('canvas'); c.width=v.width; c.height=v.height;
     await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
     return c.toDataURL('image/jpeg',.7);
@@ -196,11 +196,11 @@ async function uploadView(){
   function draw(){
     $('cards').innerHTML=starts.map((s,j)=>{const m=meta[j]||={};return `<section data-j="${j}">
       <b>${j+1}. ${pages(j).length} דפים ${m.saved?'✓ נשמר':''}</b>
-      <div style="height:220px;overflow:hidden"><img data-img="${pages(j)[0]??s}" style="width:100%;cursor:zoom-in"></div>
+      <div style="aspect-ratio:2.12;overflow:hidden;border:1px solid var(--line)"><img data-img="${pages(j)[0]??s}" style="width:100%;cursor:zoom-in"></div>
       <select data-f="id"><option value="">בחר תלמיד</option>${list.map(x=>`<option value="${x.id}" ${m.id===x.id?'selected':''} ${taken.has(x.id)?'disabled':''}>${esc(x.full_name)}${taken.has(x.id)?' (קיים)':''}</option>`).join('')}</select>
       <input data-f="score" type="number" min="0" max="100" placeholder="ציון" value="${m.score??''}">
       ${j?'<button data-s="1">הדף הראשון שייך לקודם</button> <button data-s="-1">חסר לי דף מהקודם</button>':''}
-      <div class="row">${Array.from({length:(starts[j+1]??N)-s},(_,x)=>s+x).map(i=>`<div style="width:90px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
+      <div class="row">${Array.from({length:(starts[j+1]??N)-s},(_,x)=>s+x).map(i=>`<div style="width:120px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
         <button data-skip="${i}">${skip.has(i)?'החזר':'דלג'}</button>${i>s?`<button data-new="${i}">מבחן חדש</button>`:''}</div>`).join('')}</div></section>`;}).join('');
     document.querySelectorAll('[data-img]').forEach(async el=>{el.src=await page(+el.dataset.img);el.onclick=()=>{
       const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;overflow:auto;background:#000c;padding:16px';
