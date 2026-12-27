@@ -10,7 +10,7 @@
 :root{color-scheme:light dark;--bg:#f7f9fc;--line:#dbe4f0;--card:#fff;--ink:#14233b;--accent:#2450b2}
 @media(prefers-color-scheme:dark){:root{--bg:#101a2c;--line:#1d2b45;--card:#17233a;--ink:#e8eefb;--accent:#8fb0ff}}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,Arial,sans-serif;color:var(--ink);background:var(--bg) linear-gradient(var(--line) 1px,transparent 1px) 0 0/24px 24px;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px)}
+body{margin:0;font-family:system-ui,Arial,sans-serif;color:var(--ink);background:var(--bg);min-height:100vh}
 main{max-width:1000px;margin:auto;padding:16px}
 h1{color:var(--accent);margin:12px 0}
 section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:12px}
@@ -28,7 +28,7 @@ details.two:not([open]){display:block}
 </head>
 <body>
 <main>
-<h1>√x מתמטיקה: ציונים ומבחנים <small style="font-size:12px">גרסה 9</small></h1>
+<h1>מתמטיקה: ציונים ומבחנים</h1>
 <p id="msg" role="status"></p>
 <div id="app"></div>
 </main>
@@ -450,7 +450,7 @@ async function extras(){
   $('backup').onclick=backup;
   const {data}=await sb.rpc('storage_usage');
   if(!$('usage'))return;
-  $('usage').innerHTML=data?`אחסון: ${(data.bytes/1048576).toFixed(1)}MB מתוך 1GB · ${data.files} קבצים<br><progress max="1073741824" value="${data.bytes}" style="width:100%"></progress>`:'למונה האחסון הרץ את 06-storage-usage.sql';
+  $('usage').innerHTML=data?`אחסון: <bdi>${(data.bytes/1048576).toFixed(1)} MB</bdi> מתוך <bdi>1 GB</bdi> (קבצים: ${data.files})<br><progress max="1073741824" value="${data.bytes}" style="width:100%"></progress>`:'למונה האחסון הרץ את 06-storage-usage.sql';
 }
 
 async function backup(e){
@@ -520,6 +520,16 @@ async function cleanup(){
   }
   say(`נמחקו ${data.length} סריקות ישנות, הציונים נשמרו`);
   adminView();
+}
+
+// Faint math doodles behind the page
+{
+  const t=(x,y,s,txt,r=0)=>`<text x='${x}' y='${y}' font-size='${s}' transform='rotate(${r} ${x} ${y})'>${txt}</text>`;
+  const svg=`<svg xmlns='http://www.w3.org/2000/svg' width='440' height='440'><g fill='#4f7fe0' fill-opacity='.2' font-family='Georgia,serif' font-style='italic'>${
+    t(20,50,26,'a² + b² = c²',-8)+t(250,70,44,'π',10)+t(330,130,22,'y = mx + b',8)+t(60,170,40,'∑',-6)+t(180,210,24,'sin²α + cos²α = 1',-5)
+    +t(30,290,22,'x = (−b ± √Δ) / 2a',7)+t(340,270,42,'∫',-10)+t(250,340,30,'√x',-12)+t(90,400,28,'f ′(x)',6)+t(370,400,34,'∞',-6)}</g>
+    <g fill='none' stroke='#4f7fe0' stroke-opacity='.2' stroke-width='2'><path d='M130 60l55 55h-55z'/><circle cx='390' cy='210' r='28'/><path d='M180 390q35-110 70 0'/></g></svg>`;
+  document.body.style.backgroundImage=`url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
 start();
