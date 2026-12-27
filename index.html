@@ -28,7 +28,7 @@ details.two:not([open]){display:block}
 </head>
 <body>
 <main>
-<h1>√x מתמטיקה: ציונים ומבחנים</h1>
+<h1>√x מתמטיקה: ציונים ומבחנים <small style="font-size:12px">גרסה 9</small></h1>
 <p id="msg" role="status"></p>
 <div id="app"></div>
 </main>
@@ -62,7 +62,7 @@ async function start() {
   if (error) { say(`לא ניתן לטעון את הפרופיל: ${error.code} ${error.message}`); return logoutButton(); }
   me = data;
   if (me.must_change) return passwordView();
-  me.role === 'admin' ? adminView() : studentView();
+  if (me.role === 'admin') { await adminView(); cleanup(); } else studentView();
 }
 
 function logoutButton() {
@@ -505,6 +505,22 @@ async function bagrutExcel(){
   download(new Blob([await book.xlsx.writeBuffer()]),`בגרויות-${cls}.xlsx`);
 }
 if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js');
+
+// Scans older than four months are removed; grades stay
+async function cleanup(){
+  const limit=new Date(); limit.setMonth(limit.getMonth()-4);
+  const {data,error}=await sb.from('results').select('id,file_path').not('file_path','is',null).lt('created_at',limit.toISOString()).limit(1000);
+  if(error||!data.length)return;
+  if(!confirm(`יש ${data.length} סריקות בנות יותר מ-4 חודשים. למחוק אותן? הציונים נשמרים, אבל את הקבצים אי אפשר לשחזר. לגיבוי קודם לחץ "ביטול".`))return;
+  for(let i=0;i<data.length;i+=100){
+    const part=data.slice(i,i+100);
+    let {error}=await sb.storage.from('exams').remove(part.map(r=>r.file_path));
+    if(!error)({error}=await sb.from('results').update({file_path:null}).in('id',part.map(r=>r.id)));
+    if(error)return say('מחיקת הסריקות נכשלה: '+error.message);
+  }
+  say(`נמחקו ${data.length} סריקות ישנות, הציונים נשמרו`);
+  adminView();
+}
 
 start();
 </script>
