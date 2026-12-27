@@ -154,8 +154,8 @@ async function adminView() {
 
 function nav(){
   const n=document.createElement('section'); n.className='row';
-  [['תלמידים',adminView],['העלאה',uploadView],['ציונים',gradesView]].forEach(([t,f])=>{
-    const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{say('');f();}; n.append(b);
+  [['תלמידים',adminView],['העלאה',uploadView],['ציונים',gradesView],['בגרויות',bagrutView]].forEach(([t,f])=>{
+    const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{say('');document.querySelector('main').style.maxWidth=f===bagrutView?'none':'';f();}; n.append(b);
   });
   $('app').prepend(n);
 }
@@ -294,6 +294,72 @@ async function gradesView(){
       if(error)return say(error.message);
       load();
     }
+  };
+  load();
+}
+
+// units -> [exam code, weight]; 35172 has a final grade only
+const UNITS={3:[['35172',.25],['35371',.35],['35372',.40]],4:[['35471',.65],['35472',.35]]};
+const CODES=['35172','35371','35372','35471','35472'];
+const num=v=>v===undefined||v===''||isNaN(v)?null:+v;
+const finalOf=(d,c)=>{
+  if(c==='35172')return num(d[c]);
+  const m=num(d[c+'m']), e=num(d[c+'e']);
+  return m===null||e===null?null:Math.round((m+e)/2);
+};
+const color=v=>v===null?'':v>=80?'#1f9d55':v>=60?'#b59500':'#d93636';
+
+async function bagrutView(){
+  $('app').innerHTML=`<section>כיתה <select id="c"><option>י</option><option selected>יא</option><option>יב</option></select>
+    <small>"כרגע" הוא הנקודות שנצברו מתוך 100. ✓ = כל השאלונים הושלמו.</small></section>
+    <section style="overflow-x:auto" id="table"></section><datalist id="words"><option value="לא ניגש"><option value="חשד"></datalist>`;
+  nav(); logoutButton();
+  let data={}, queue=Promise.resolve();
+  const input=(id,k)=>`<input list="words" data-k="${k}" value="${esc(data[id][k]??'')}" style="width:74px;margin:0;text-align:center">`;
+  const paint=tr=>{
+    const d=data[tr.dataset.id], level=d.level||3;
+    let sum=0, done=0;
+    for(const [c,w] of UNITS[level]){const f=finalOf(d,c);if(f!==null){sum+=f*w;done++;}}
+    CODES.forEach(c=>{
+      const on=UNITS[level].some(u=>u[0]===c);
+      tr.querySelectorAll(`[data-c="${c}"]`).forEach(td=>td.style.opacity=on?1:.35);
+      const out=tr.querySelector(`[data-out="${c}"]`);
+      if(out){const f=finalOf(d,c);out.textContent=f??'';out.style.color=color(f);}
+    });
+    tr.querySelectorAll('input').forEach(i=>i.style.color=color(num(i.value)));
+    const all=done===UNITS[level].length, cur=tr.querySelector('[data-cur]');
+    cur.textContent=done?Math.round(sum)+(all?' ✓':''):'';
+    cur.style.color=all?color(Math.round(sum)):'';
+  };
+  async function load(){
+    const list=await students($('c').value);
+    const {data:rows,error}=await sb.from('bagrut').select('*').in('student_id',list.map(s=>s.id));
+    if(error){$('table').innerHTML='';return say('שגיאה (הרצת את 03-bagrut.sql?): '+error.message);}
+    data={};list.forEach(s=>data[s.id]=rows.find(r=>r.student_id===s.id)?.data||{});
+    $('table').innerHTML=list.length?`<table style="border-collapse:collapse;text-align:center;white-space:nowrap" border="1" cellpadding="4">
+      <tr><th rowspan="2">שם</th><th rowspan="2">יח'</th><th>35172</th>${CODES.slice(1).map(c=>`<th colspan="3">${c}</th>`).join('')}<th rowspan="2">כרגע</th></tr>
+      <tr><th>סופי</th>${'<th>מגן</th><th>בחינה</th><th>סופי</th>'.repeat(4)}</tr>`+
+      list.map(s=>`<tr data-id="${s.id}"><td>${esc(s.full_name)}</td><td><select data-k="level"><option>3</option><option ${data[s.id].level==4?'selected':''}>4</option></select></td>
+        <td data-c="35172">${input(s.id,'35172')}</td>${CODES.slice(1).map(c=>`<td data-c="${c}">${input(s.id,c+'m')}</td><td data-c="${c}">${input(s.id,c+'e')}</td><td data-c="${c}"><b data-out="${c}"></b></td>`).join('')}
+        <td><b data-cur></b></td></tr>`).join('')+'</table>':'אין תלמידים בכיתה הזו';
+    document.querySelectorAll('tr[data-id]').forEach(paint);
+  }
+  $('c').onchange=load;
+  $('table').onchange=e=>{
+    const k=e.target.dataset.k, tr=e.target.closest('tr'), id=tr.dataset.id, v=e.target.value.trim();
+    if(k!=='level'&&v!==''&&v!=='לא ניגש'&&v!=='חשד'&&!(+v>=0&&+v<=100)){
+      e.target.value=data[id][k]??'';return say('אפשר להזין ציון 0-100, "לא ניגש" או "חשד"');
+    }
+    data[id][k]=v;paint(tr);
+    const row={student_id:id,data:{...data[id]}};
+    queue=queue.then(async()=>{
+      const {error}=await sb.from('bagrut').upsert(row);
+      say(error?'לא נשמר: '+error.message:'נשמר ✓');
+    });
+  };
+  $('table').onkeydown=e=>{
+    if(e.key!=='Enter'||!e.target.dataset.k)return;
+    e.target.closest('tr').nextElementSibling?.querySelector(`[data-k="${e.target.dataset.k}"]`)?.focus();
   };
   load();
 }
