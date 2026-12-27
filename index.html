@@ -103,6 +103,7 @@ async function studentView() {
     `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b>${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">צפייה</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
   logoutButton();
+  await studentBagrut();
   document.querySelectorAll('[data-path]').forEach(b => b.onclick = async () => {
     const w = window.open();
     const { data, error } = await sb.storage.from('exams').createSignedUrl(b.dataset.path, 120);
@@ -362,6 +363,22 @@ async function bagrutView(){
     e.target.closest('tr').nextElementSibling?.querySelector(`[data-k="${e.target.dataset.k}"]`)?.focus();
   };
   load();
+}
+
+async function studentBagrut(){
+  const {data:d,error}=await sb.rpc('my_bagrut');
+  if(error)return say('לא ניתן לטעון בגרויות: '+error.message);
+  if(!Object.keys(d).some(k=>k!=='level'))return;
+  const level=d.level||3;
+  let sum=0, done=0;
+  const rows=UNITS[level].map(([c,w])=>{
+    const f=finalOf(d,c); if(f!==null){sum+=f*w;done++;}
+    const part=k=>esc(d[c+k]??'—');
+    return `<div class="row"><span>שאלון ${c} (${Math.round(w*100)}%)${c==='35172'?'':`<br><small>מגן: ${part('m')}, בחינה: ${part('e')}</small>`}</span>
+      <b style="color:${color(f)}">${f??esc(d[c]??'—')}</b></div>`;
+  }).join('');
+  $('app').insertAdjacentHTML('beforeend',`<section><h2>בגרויות (${level} יחידות)</h2>${rows}
+    <p><b>${done===UNITS[level].length?'ציון משוקלל':'נקודות שנצברו עד כה מתוך 100'}: ${done?Math.round(sum):'—'}</b></p></section>`);
 }
 
 start();
