@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>מתמטיקה: ציונים ומבחנים</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{color-scheme:light dark;--bg:#f7f9fc;--line:#dbe4f0;--card:#fff;--ink:#14233b;--accent:#2450b2}
 @media(prefers-color-scheme:dark){:root{--bg:#101a2c;--line:#1d2b45;--card:#17233a;--ink:#e8eefb;--accent:#8fb0ff}}
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,Arial,sans-serif;color:var(--ink);background:var(--bg) linear-gradient(var(--line) 1px,transparent 1px) 0 0/24px 24px;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px)}
-main{max-width:760px;margin:auto;padding:16px}
+main{max-width:1000px;margin:auto;padding:16px}
 h1{color:var(--accent);margin:12px 0}
 section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:12px}
 input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--accent);border-radius:6px;padding:8px}
@@ -17,6 +19,10 @@ input,textarea{width:100%;margin-bottom:8px}
 button{cursor:pointer}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
 .row span{flex:1}
+.two{display:grid;grid-template-columns:1fr 1fr;column-gap:32px;align-content:start}
+.two>summary{grid-column:1/-1}
+details.two:not([open]){display:block}
+@media(max-width:700px){.two{grid-template-columns:1fr}}
 #msg{min-height:1.4em;font-weight:600}
 </style>
 </head>
@@ -29,6 +35,8 @@ button{cursor:pointer}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script>
 const sb = supabase.createClient('https://zwtctovejlbpmrqlnobl.supabase.co', 'sb_publishable_vIwTqAcq44W9mFqT3tpc3A_Qjw2jWZE');
 const CLASSES = ['ט','י','יא','יב'];
@@ -101,7 +109,7 @@ async function studentView() {
   if (error) return say(error.message);
   const sols = Object.fromEntries(((await sb.from('solutions').select('*')).data || []).map(x => [x.title, x.file_path]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
-    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b>${r.score ?? '—'}</b>
+    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
      ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
   logoutButton();
@@ -127,7 +135,8 @@ async function adminView() {
         <button data-a="reset" data-id="${s.id}">איפוס</button><button data-a="rename" data-id="${s.id}">שם</button>
         <button data-a="delete" data-id="${s.id}">מחיקה</button></div>`).join('') + '</details></section>').join('') +
     `<section><h2>העברת כיתה</h2>מכיתה <select id="from">${options}</select> לכיתה <select id="to">${options}</select> <button id="move">העבר</button></section>`;
-  nav(); logoutButton();
+  nav(); logoutButton(); extras();
+  document.querySelectorAll('details').forEach(d=>d.classList.add('two'));
 
   const run = async (body, button) => {
     button.disabled = true; say('מבצע...');
@@ -258,16 +267,19 @@ async function uploadView(){
 }
 
 async function gradesView(){
-  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table"></section>`;
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table" class="two"></section>`;
   nav(); logoutButton();
   let list=[], all=[];
   const draw=()=>{
     solutionPanel();
     const rows=all.filter(r=>r.title===$('t').value);
     $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
-      <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}">
+      <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}" data-score>
       ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}</div>`;}).join(''):'אין עדיין מבחנים';
   };
+  const tint=()=>document.querySelectorAll('[data-score]').forEach(i=>{i.style.color=color(num(i.value));i.style.fontWeight=700;});
+  new MutationObserver(tint).observe($('table'),{childList:true});
+  $('table').addEventListener('input',tint);
   async function load(){
     list=await students($('c').value);
     const ids=list.map(s=>s.id);
@@ -315,7 +327,7 @@ const color=v=>v===null?'':v>=80?'#1f9d55':v>=60?'#b59500':'#d93636';
 
 async function bagrutView(){
   $('app').innerHTML=`<section>כיתה <select id="c"><option>י</option><option selected>יא</option><option>יב</option></select>
-    <small>"כרגע" הוא הנקודות שנצברו מתוך 100. ✓ = כל השאלונים הושלמו.</small></section>
+    <button id="xl">הורד Excel לכיתה</button> <small>"כרגע" הוא הנקודות שנצברו מתוך 100. ✓ = כל השאלונים הושלמו.</small></section>
     <section style="overflow-x:auto" id="table"></section><datalist id="words"><option value="לא ניגש"><option value="חשד"></datalist>`;
   nav(); logoutButton();
   let data={}, queue=Promise.resolve();
@@ -349,6 +361,7 @@ async function bagrutView(){
     document.querySelectorAll('tr[data-id]').forEach(paint);
   }
   $('c').onchange=load;
+  $('xl').onclick=()=>bagrutExcel().catch(err=>say('שגיאה: '+err.message));
   $('table').onchange=e=>{
     const k=e.target.dataset.k, tr=e.target.closest('tr'), id=tr.dataset.id, v=e.target.value.trim();
     if(k!=='level'&&v!==''&&v!=='לא ניגש'&&v!=='חשד'&&!(+v>=0&&+v<=100)){
@@ -418,6 +431,78 @@ async function solutionPanel(){
     await sb.storage.from('exams').remove([data.file_path]); solutionPanel();
   };
 }
+
+async function everything(table,order){
+  const out=[];
+  for(let i=0;;i+=1000){
+    const {data,error}=await sb.from(table).select('*').order(order).range(i,i+999);
+    if(error)throw error;
+    out.push(...data); if(data.length<1000)return out;
+  }
+}
+const download=(blob,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);};
+const csv=rows=>'\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+
+async function extras(){
+  const box=document.createElement('section');
+  box.innerHTML='<span id="usage"></span><br><button id="backup">הורד גיבוי</button>';
+  $('app').children[0].after(box);
+  $('backup').onclick=backup;
+  const {data}=await sb.rpc('storage_usage');
+  if(!$('usage'))return;
+  $('usage').innerHTML=data?`אחסון: ${(data.bytes/1048576).toFixed(1)}MB מתוך 1GB · ${data.files} קבצים<br><progress max="1073741824" value="${data.bytes}" style="width:100%"></progress>`:'למונה האחסון הרץ את 06-storage-usage.sql';
+}
+
+async function backup(e){
+  const button=e.target; button.disabled=true;
+  try{
+    say('אוסף נתונים...');
+    const [people,results,bagrut,solutions]=await Promise.all([everything('profiles','id'),everything('results','id'),everything('bagrut','student_id'),everything('solutions','title')]);
+    const who=Object.fromEntries(people.map(p=>[p.id,p]));
+    const clean=s=>String(s).replace(/[\\/:*?"<>|]/g,'_');
+    const zip=new JSZip();
+    zip.file('students.csv',csv([['שם משתמש','שם','כיתה'],...people.filter(p=>p.role==='student').map(p=>[p.username,p.full_name,p.class_name])]));
+    zip.file('grades.csv',csv([['שם משתמש','שם','סוג','מבחן','ציון'],...results.map(r=>[who[r.student_id]?.username,who[r.student_id]?.full_name,r.kind,r.title,r.score])]));
+    const keys=['level','35172',...CODES.slice(1).flatMap(c=>[c+'m',c+'e'])];
+    zip.file('bagrut.csv',csv([['שם','כיתה',...keys],...bagrut.map(b=>[who[b.student_id]?.full_name,who[b.student_id]?.class_name,...keys.map(k=>b.data[k])])]));
+    const files=[...results.filter(r=>r.file_path).map(r=>[r.file_path,`${clean(who[r.student_id]?.class_name)}/${clean(who[r.student_id]?.username+' '+who[r.student_id]?.full_name)}/${clean(r.title)}.pdf`]),
+      ...solutions.map(s=>[s.file_path,`פתרונות/${clean(s.title)}.pdf`])];
+    let failed=0;
+    for(const [i,[path,name]] of files.entries()){
+      say(`מוריד קובץ ${i+1} מתוך ${files.length}...`);
+      const {data,error}=await sb.storage.from('exams').download(path);
+      if(error)failed++; else zip.file(name,data);
+    }
+    download(await zip.generateAsync({type:'blob'}),`גיבוי-מתמטיקה-${new Date().toISOString().slice(0,10)}.zip`);
+    say(failed?`הגיבוי ירד, אבל ${failed} קבצים חסרים`:'הגיבוי ירד ✓');
+  }catch(err){say('הגיבוי נכשל: '+err.message);}
+  button.disabled=false;
+}
+
+async function bagrutExcel(){
+  const cls=$('c').value, list=await students(cls);
+  const {data:rows,error}=await sb.from('bagrut').select('*').in('student_id',list.map(s=>s.id));
+  if(error)return say(error.message);
+  const book=new ExcelJS.Workbook();
+  const sh=book.addWorksheet('כיתה '+cls,{views:[{rightToLeft:true,state:'frozen',xSplit:1,ySplit:1}],pageSetup:{orientation:'landscape',fitToPage:true,fitToHeight:0}});
+  sh.addRow(['שם','יחידות','35172',...CODES.slice(1).flatMap(c=>[c+' מגן',c+' בחינה',c+' סופי']),'כרגע']).font={bold:true};
+  list.forEach((s,i)=>{
+    const d=rows.find(r=>r.student_id===s.id)?.data||{}, n=i+2, val=k=>num(d[k])??(d[k]||null);
+    const cells=[s.full_name,+(d.level||3),val('35172')];
+    CODES.slice(1).forEach((c,j)=>{
+      const [m,e]=[['D','E'],['G','H'],['J','K'],['M','N']][j];
+      cells.push(val(c+'m'),val(c+'e'),{formula:`IF(COUNT(${m}${n},${e}${n})=2,ROUND(AVERAGE(${m}${n},${e}${n}),0),"")`});
+    });
+    cells.push({formula:`IF(B${n}=4,IF(COUNT(L${n},O${n})=0,"",ROUND(N(L${n})*0.65+N(O${n})*0.35,0)),IF(COUNT(C${n},F${n},I${n})=0,"",ROUND(N(C${n})*0.25+N(F${n})*0.35+N(I${n})*0.4,0)))`});
+    sh.addRow(cells);
+  });
+  sh.columns.forEach((c,i)=>{c.width=i?12:24;c.alignment={horizontal:'center'};});
+  const last=list.length+1;
+  if(list.length)sh.addConditionalFormatting({ref:`C2:P${last}`,rules:[['AND(ISNUMBER(C2),C2>=80)','FFC6EFCE'],['AND(ISNUMBER(C2),C2>=60,C2<80)','FFFFF2A8'],['AND(ISNUMBER(C2),C2<60)','FFFFC7CE']]
+    .map(([f,argb],i)=>({type:'expression',priority:i+1,formulae:[f],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb}}}}))});
+  download(new Blob([await book.xlsx.writeBuffer()]),`בגרויות-${cls}.xlsx`);
+}
+if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js');
 
 start();
 </script>
