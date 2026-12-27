@@ -99,9 +99,11 @@ function passwordView() {
 async function studentView() {
   const { data, error } = await sb.from('results').select('*').eq('student_id', me.id).order('created_at', { ascending: false });
   if (error) return say(error.message);
+  const sols = Object.fromEntries(((await sb.from('solutions').select('*')).data || []).map(x => [x.title, x.file_path]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
     `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}</span><b>${r.score ?? '—'}</b>
-     ${r.file_path ? `<button data-path="${esc(r.file_path)}">צפייה</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
+     ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
+     ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
   logoutButton();
   await studentBagrut();
   document.querySelectorAll('[data-path]').forEach(b => b.onclick = async () => {
@@ -256,10 +258,11 @@ async function uploadView(){
 }
 
 async function gradesView(){
-  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="table"></section>`;
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table"></section>`;
   nav(); logoutButton();
   let list=[], all=[];
   const draw=()=>{
+    solutionPanel();
     const rows=all.filter(r=>r.title===$('t').value);
     $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
       <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}">
@@ -379,6 +382,41 @@ async function studentBagrut(){
   }).join('');
   $('app').insertAdjacentHTML('beforeend',`<section><h2>בגרויות (${level} יחידות)</h2>${rows}
     <p><b>${done===UNITS[level].length?'ציון משוקלל':'נקודות שנצברו עד כה מתוך 100'}: ${done?Math.round(sum):'—'}</b></p></section>`);
+}
+
+async function solutionPanel(){
+  const box=$('sol'), title=$('t').value;
+  if(!title){box.innerHTML='';return;}
+  const {data,error}=await sb.from('solutions').select('*').eq('title',title).maybeSingle();
+  if(title!==$('t')?.value)return;
+  if(error){box.innerHTML='';return say('שגיאה (הרצת את 05-solutions.sql?): '+error.message);}
+  box.innerHTML=`<b>פתרון המבחן:</b> ${data?'הועלה ✓ <button id="see">צפייה</button> <button id="drop">הסר</button>':'טרם הועלה'}
+    <label>${data?'החלפת הקובץ':'העלאת PDF'}<input id="solfile" type="file" accept="application/pdf"></label>`;
+  $('solfile').onchange=async e=>{
+    const file=e.target.files[0]; if(!file)return;
+    if(file.size>5242880)return say('הקובץ גדול מ-5MB');
+    say('מעלה פתרון...');
+    const path=`solutions/${crypto.randomUUID()}.pdf`;
+    let {error}=await sb.storage.from('exams').upload(path,file);
+    if(!error){
+      ({error}=await sb.from('solutions').upsert({title,file_path:path}));
+      await sb.storage.from('exams').remove([error?path:data?.file_path].filter(Boolean));
+    }
+    say(error?'שגיאה: '+error.message:'הפתרון נשמר ✓'); solutionPanel();
+  };
+  if(!data)return;
+  $('see').onclick=async()=>{
+    const w=window.open();
+    const {data:u,error}=await sb.storage.from('exams').createSignedUrl(data.file_path,120);
+    if(error){w?.close();return say(error.message);}
+    w?w.location=u.signedUrl:location.href=u.signedUrl;
+  };
+  $('drop').onclick=async()=>{
+    if(!confirm('להסיר את הפתרון?'))return;
+    const {error}=await sb.from('solutions').delete().eq('title',title);
+    if(error)return say(error.message);
+    await sb.storage.from('exams').remove([data.file_path]); solutionPanel();
+  };
 }
 
 start();
