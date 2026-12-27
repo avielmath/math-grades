@@ -491,9 +491,11 @@ async function bagrutExcel(){
     const cells=[s.full_name,+(d.level||3),val('35172')];
     CODES.slice(1).forEach((c,j)=>{
       const [m,e]=[['D','E'],['G','H'],['J','K'],['M','N']][j];
-      cells.push(val(c+'m'),val(c+'e'),{formula:`IF(COUNT(${m}${n},${e}${n})=2,ROUND(AVERAGE(${m}${n},${e}${n}),0),"")`});
+      cells.push(val(c+'m'),val(c+'e'),{formula:`IF(COUNT(${m}${n},${e}${n})=2,ROUND(AVERAGE(${m}${n},${e}${n}),0),"")`,result:finalOf(d,c)??''});
     });
-    cells.push({formula:`IF(B${n}=4,IF(COUNT(L${n},O${n})=0,"",ROUND(N(L${n})*0.65+N(O${n})*0.35,0)),IF(COUNT(C${n},F${n},I${n})=0,"",ROUND(N(C${n})*0.25+N(F${n})*0.35+N(I${n})*0.4,0)))`});
+    const have=UNITS[+d.level===4?4:3].map(([c,w])=>[finalOf(d,c),w]).filter(x=>x[0]!==null);
+    const now=have.length?Math.round(have.reduce((t,[f,w])=>t+f*w,0)):'';
+    cells.push({result:now,formula:`IF(B${n}=4,IF(COUNT(L${n},O${n})=0,"",ROUND(N(L${n})*0.65+N(O${n})*0.35,0)),IF(COUNT(C${n},F${n},I${n})=0,"",ROUND(N(C${n})*0.25+N(F${n})*0.35+N(I${n})*0.4,0)))`});
     sh.addRow(cells);
   });
   sh.columns.forEach((c,i)=>{c.width=i?12:24;c.alignment={horizontal:'center'};});
