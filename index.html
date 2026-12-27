@@ -25,6 +25,7 @@ details.two:not([open]){display:block}
 @media(max-width:700px){.two{grid-template-columns:1fr}}
 input[type=checkbox]{width:auto;margin:0}
 #top{position:fixed;left:16px;bottom:16px;width:48px;height:48px;border-radius:50%;font-size:22px;z-index:5}
+#cards img{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 #msg{min-height:1.4em;font-weight:600}
 </style>
 </head>
@@ -75,18 +76,35 @@ function logoutButton() {
   $('app').prepend(b);
 }
 
-function loginView() {
-  $('app').innerHTML = `<section><form id="f">
-    <label>שם משתמש<input id="u" dir="ltr" autocapitalize="none" autocomplete="username" required></label>
-    <label>סיסמה<input id="p" type="password" dir="ltr" autocomplete="current-password" required></label>
-    <button>כניסה</button></form></section>`;
-  $('f').onsubmit = async e => {
+function loginView(teacher){
+  $('app').innerHTML=`<section><form id="f">`+(teacher
+    ?`<label>מייל<input id="u" type="email" dir="ltr" autocomplete="username" required></label>`
+    :`<p><label>שכבה <select id="lc" required><option value="">בחר</option>${options}</select></label></p>
+      <p><label>שם <select id="u" required><option value="">בחר שכבה קודם</option></select></label></p>`)+
+    `<label>סיסמה<input id="p" type="password" dir="ltr" autocomplete="current-password" required></label>
+    <button>כניסה</button> <button type="button" id="other">${teacher?'כניסת תלמיד':'כניסת מורה'}</button></form></section>`;
+  $('other').onclick=()=>{say('');loginView(!teacher);};
+  const saved=()=>{try{return JSON.parse(localStorage.getItem('who'))||{};}catch{return {};}};
+  if(!teacher){
+    const names=async()=>{
+      const cls=$('lc').value; if(!cls)return;
+      const {data,error}=await sb.rpc('login_list',{cls});
+      if($('lc')?.value!==cls)return;
+      if(error)return say('לא ניתן לטעון שמות: '+error.message);
+      const twice=n=>data.filter(x=>x.full_name===n).length>1;
+      $('u').innerHTML='<option value="">בחר את שמך</option>'+data.map(x=>`<option value="${esc(x.username)}">${esc(x.full_name)}${twice(x.full_name)?` (${esc(x.username)})`:''}</option>`).join('');
+      if(data.some(x=>x.username===saved().u))$('u').value=saved().u;
+    };
+    $('lc').onchange=names;
+    if(saved().c){$('lc').value=saved().c;names();}
+  }
+  $('f').onsubmit=async e=>{
     e.preventDefault();
-    const u = $('u').value.trim();
-    const { error } = await sb.auth.signInWithPassword({
-      email: u.includes('@') ? u : u + '@school.example.com', password: $('p').value });
-    if (error) return say('שם משתמש או סיסמה שגויים');
-    say(''); start();
+    const u=$('u').value;
+    const {error}=await sb.auth.signInWithPassword({email:teacher?u:u+'@school.example.com',password:$('p').value});
+    if(error)return say(teacher?'מייל או סיסמה שגויים':'סיסמה שגויה');
+    if(!teacher)try{localStorage.setItem('who',JSON.stringify({c:$('lc').value,u}));}catch{}
+    say('');start();
   };
 }
 
@@ -170,7 +188,7 @@ async function adminView() {
 
 function nav(){
   const n=document.createElement('section'); n.className='row';
-  [['תלמידים',adminView],['העלאה',uploadView],['ציונים',gradesView],['בגרויות',bagrutView]].forEach(([t,f])=>{
+  [['תלמידים',adminView],['העלאה',uploadView],['ציונים',gradesView],['בגרויות',bagrutView],['חיפוש',searchView]].forEach(([t,f])=>{
     const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{say('');document.querySelector('main').style.maxWidth=f===bagrutView?'none':'';f();}; n.append(b);
   });
   $('app').prepend(n);
@@ -178,11 +196,11 @@ function nav(){
 const students=async c=>(await sb.from('profiles').select('*').eq('role','student').eq('class_name',c).order('username')).data||[];
 
 async function uploadView(){
-  let pdf, bytes, N=0, starts=[], meta=[], list=[], taken=new Set(), cache={};
+  let pdf, bytes, N=0, meta=[], history=[], list=[], taken=new Set(), cache={};
   const skip=new Set();
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="k"><option>מבחן</option><option>בוחן</option></select>
     <input id="t" placeholder="שם המבחן"><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
-    <input id="file" type="file" accept="application/pdf"></section><div id="cards" class="two"></div><button id="save">שמור הכול</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
+    <input id="file" type="file" accept="application/pdf"></section><div id="cards" class="two"></div><button id="save">שמור הכול</button> <button id="undo" style="position:fixed;left:76px;bottom:16px;height:48px;z-index:5">↶ בטל פעולה</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
   nav(); logoutButton();
   const page=i=>cache[i]||=(async()=>{
     const p=await pdf.getPage(i+1), v=p.getViewport({scale:1000/p.getViewport({scale:1}).width});
@@ -190,25 +208,29 @@ async function uploadView(){
     await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
     return c.toDataURL('image/jpeg',.7);
   })();
-  const pages=j=>{const r=[];for(let i=starts[j];i<(starts[j+1]??N);i++)if(!skip.has(i))r.push(i);return r;};
-  const split=()=>{starts=[];meta=[];skip.clear();const k=Math.max(1,+$('n').value||1);for(let i=0;i<N;i+=k){starts.push(i);meta.push({});}draw();};
+  const pages=j=>meta[j].pages.filter(i=>!skip.has(i));
+  const split=()=>{meta=[];history=[];picked=null;skip.clear();const k=Math.max(1,+$('n').value||1);for(let i=0;i<N;i+=k)meta.push({pages:Array.from({length:Math.min(k,N-i)},(_,x)=>i+x)});draw();};
+  // Undo keeps the same exam objects, so names, scores and notes typed later stay
+  const remember=()=>history.push({list:meta.map(m=>[m,[...m.pages]]),skip:[...skip]});
+  const locked=()=>meta.some(m=>m.saved)&&(say('אחרי שמירה אי אפשר לשנות את החלוקה'),true);
+  const changed=()=>{meta=meta.filter(m=>m.pages.length);draw();};
   async function refresh(){
     list=await students($('c').value);
     const {data}=await sb.from('results').select('student_id').eq('title',$('t').value.trim());
     taken=new Set((data||[]).map(r=>r.student_id)); draw();
   }
   function draw(){
-    $('cards').innerHTML=starts.map((s,j)=>{const m=meta[j]||={};return `<section data-j="${j}">
+    $('cards').innerHTML=meta.map((m,j)=>{return `<section data-j="${j}">
       <b>${j+1}. ${pages(j).length} דפים ${m.saved?'✓ נשמר':''}</b>
-      <div style="aspect-ratio:2.12;overflow:hidden;border:1px solid var(--line)"><img data-img="${pages(j)[0]??s}" style="width:100%;cursor:zoom-in"></div>
+      <div style="aspect-ratio:2.12;overflow:hidden;border:1px solid var(--line)"><img data-img="${pages(j)[0]??m.pages[0]}" style="width:100%;cursor:zoom-in"></div>
       <select data-f="id"><option value="">בחר תלמיד</option>${list.map(x=>`<option value="${x.id}" ${m.id===x.id?'selected':''} ${taken.has(x.id)?'disabled':''}>${esc(x.full_name)}${taken.has(x.id)?' (קיים)':''}</option>`).join('')}</select>
       <input data-f="score" type="number" min="0" max="100" placeholder="ציון" value="${m.score??''}">
       <input data-f="note" placeholder="הערה לתלמיד" value="${esc(m.note??'')}">
       <label><input data-f="hidden" type="checkbox" ${m.hidden?'checked':''}> הסתר מהתלמיד</label><br>
       ${j?'<button data-s="1">הדף הראשון שייך לקודם</button> <button data-s="-1">חסר לי דף מהקודם</button>':''}
-      <div class="row">${Array.from({length:(starts[j+1]??N)-s},(_,x)=>s+x).map(i=>`<div style="width:120px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
-        <button data-skip="${i}">${skip.has(i)?'החזר':'דלג'}</button>${i>s?`<button data-new="${i}">מבחן חדש</button>`:''}</div>`).join('')}</div></section>`;}).join('');
-    document.querySelectorAll('[data-img]').forEach(async el=>{el.src=await page(+el.dataset.img);el.onclick=()=>{
+      <div class="row">${m.pages.map((i,x)=>`<div style="width:120px;opacity:${skip.has(i)?.3:1}"><img data-img="${i}" style="width:100%">
+        <button data-skip="${i}">${skip.has(i)?'החזר':'דלג'}</button>${x?`<button data-new="${i}">מבחן חדש</button>`:''}</div>`).join('')}</div></section>`;}).join('');
+    document.querySelectorAll('[data-img]').forEach(async el=>{el.draggable=matchMedia('(pointer:fine)').matches;el.ondragstart=e=>e.dataTransfer.setData('text/plain',el.dataset.img);el.src=await page(+el.dataset.img);el.onclick=()=>{
       const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;overflow:auto;background:#000c;padding:16px';
       d.innerHTML=`<img src="${el.src}" style="display:block;margin:auto;width:min(100%,900px)">`;d.onclick=()=>d.remove();document.body.append(d);};});
   }
@@ -216,13 +238,62 @@ async function uploadView(){
   $('cards').onclick=e=>{
     const d=e.target.dataset, j=+e.target.closest('[data-j]')?.dataset.j;
     if(!d.s&&!d.skip&&!d.new)return;
-    if(meta.some(m=>m.saved))return say('אחרי שמירה אי אפשר לשנות את החלוקה');
+    if(locked())return;
+    remember();
     if(d.skip){const i=+d.skip;skip.has(i)?skip.delete(i):skip.add(i);}
-    if(d.new){starts.splice(j+1,0,+d.new);meta.splice(j+1,0,{});}
-    if(d.s){const x=+d.s;if(starts[j]+x<=starts[j-1]||starts[j]+x>=N)return;
-      for(let q=j;q<starts.length;q++)starts[q]+=x;
-      while(starts.at(-1)>=N){starts.pop();meta.pop();}}
-    draw();
+    if(d.new){const p=meta[j].pages;meta.splice(j+1,0,{pages:p.splice(p.indexOf(+d.new))});}
+    if(d.s==='1')for(let q=j;q<meta.length;q++){if(meta[q].pages.length)meta[q-1].pages.push(meta[q].pages.shift());}
+    if(d.s==='-1')for(let q=meta.length-1;q>=j;q--){if(meta[q-1].pages.length)meta[q].pages.unshift(meta[q-1].pages.pop());}
+    changed();
+  };
+  // Drag a page image onto another exam card
+  $('cards').ondragover=e=>{if(e.target.closest('[data-j]'))e.preventDefault();};
+  $('cards').ondrop=e=>{
+    e.preventDefault();
+    const to=meta[e.target.closest('[data-j]')?.dataset.j], text=e.dataTransfer.getData('text/plain'), i=+text;
+    const from=meta.find(m=>m.pages.includes(i));
+    if(text===''||!to||!from||to===from||locked())return;
+    remember();
+    from.pages.splice(from.pages.indexOf(i),1);to.pages.push(i);
+    changed();
+  };
+  // Touch screens: long-press a page to pick it up, then tap the card it belongs to
+  let picked=null, timer=0, held=false, ignoreUntil=0, x0=0, y0=0;
+  const stop=()=>clearTimeout(timer);
+  $('cards').onpointerdown=e=>{
+    const img=e.target.closest('.row img[data-img]');
+    if(e.pointerType==='mouse'||!img)return;
+    x0=e.clientX;y0=e.clientY;stop();
+    timer=setTimeout(()=>{
+      document.querySelectorAll('#cards img').forEach(i=>i.style.outline='');
+      picked=+img.dataset.img;held=true;img.style.outline='4px solid #f59e0b';navigator.vibrate?.(40);
+      say(`דף ${picked+1} נבחר. גע בכרטיס שאליו להעביר אותו (נגיעה באותו כרטיס מבטלת)`);
+    },500);
+  };
+  $('cards').onpointermove=e=>{if(Math.hypot(e.clientX-x0,e.clientY-y0)>10)stop();};
+  $('cards').onpointerup=()=>{stop();if(held){held=false;ignoreUntil=Date.now()+400;}};
+  $('cards').onpointercancel=()=>{stop();held=false;};
+  $('cards').oncontextmenu=e=>{if(e.target.matches('img'))e.preventDefault();};
+  $('cards').addEventListener('click',e=>{
+    if(Date.now()<ignoreUntil){e.stopPropagation();return;}
+    const card=e.target.closest('[data-j]');
+    if(picked===null||!card)return;
+    e.stopPropagation();e.preventDefault();
+    const i=picked,to=meta[card.dataset.j],from=meta.find(m=>m.pages.includes(i));
+    picked=null;
+    document.querySelectorAll('#cards img').forEach(el=>el.style.outline='');
+    if(!from||from===to)return say('ההעברה בוטלה');
+    if(locked())return;
+    remember();from.pages.splice(from.pages.indexOf(i),1);to.pages.push(i);changed();say(`דף ${i+1} הועבר`);
+  },true);
+  $('undo').onclick=()=>{
+    picked=null;
+    if(locked())return;
+    const h=history.pop();
+    if(!h)return say('אין פעולה לבטל');
+    meta=h.list.map(([m,p])=>(m.pages=p,m));
+    skip.clear();h.skip.forEach(i=>skip.add(i));
+    draw();say('הפעולה בוטלה');
   };
   $('c').onchange=()=>{meta.forEach(m=>delete m.id);refresh();};
   $('t').onchange=refresh;
@@ -555,6 +626,47 @@ async function cleanup(){
     +t(30,290,22,'x = (−b ± √Δ) / 2a',7)+t(340,270,42,'∫',-10)+t(250,340,30,'√x',-12)+t(90,400,28,'f ′(x)',6)+t(370,400,34,'∞',-6)}</g>
     <g fill='none' stroke='#4f7fe0' stroke-opacity='.2' stroke-width='2'><path d='M130 60l55 55h-55z'/><circle cx='390' cy='210' r='28'/><path d='M180 390q35-110 70 0'/></g></svg>`;
   document.body.style.backgroundImage=`url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+async function searchView(){
+  $('app').innerHTML=`<section><input id="q" placeholder="חיפוש לפי שם או שם משתמש"><div id="found"></div></section><div id="card"></div>`;
+  nav(); logoutButton();
+  const {data:all,error}=await sb.from('profiles').select('*').eq('role','student').order('full_name');
+  if(!$('q'))return;
+  if(error)return say(error.message);
+  const list=()=>{
+    const q=$('q').value.trim();
+    $('found').innerHTML=!q?'':all.filter(s=>s.full_name.includes(q)||s.username.includes(q)).slice(0,30)
+      .map(s=>`<button data-id="${s.id}">${esc(s.full_name)} · ${s.class_name} · <bdi>${esc(s.username)}</bdi></button> `).join('')||'לא נמצא תלמיד';
+  };
+  $('q').oninput=list; list();
+  $('found').onclick=async e=>{
+    const s=all.find(x=>x.id===e.target.closest('[data-id]')?.dataset.id); if(!s)return;
+    const [r,n,bg]=await Promise.all([sb.from('results').select('*').eq('student_id',s.id).order('created_at'),sb.from('notes').select('*'),sb.from('bagrut').select('data').eq('student_id',s.id).maybeSingle()]);
+    if(!$('card'))return;
+    if(r.error)return say(r.error.message);
+    const notes=Object.fromEntries((n.data||[]).map(x=>[x.result_id,x]));
+    const scores=r.data.map(x=>num(x.score)).filter(v=>v!==null);
+    const avg=scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null;
+    $('card').innerHTML=`<section><h2>${esc(s.full_name)}</h2>
+      <p>כיתה ${s.class_name} · <bdi>${esc(s.username)}</bdi>${s.must_change?' · טרם בחר סיסמה':''}</p>
+      <p><b>ממוצע: <span style="color:${color(avg)}">${avg??'—'}</span></b> (${scores.length} ציונים)</p>`+
+      (r.data.map(x=>{const note=notes[x.id];return `<div class="row"><span>${esc(x.kind)}: ${esc(x.title)}${note?`<br><small>${note.hidden?'הערה מוסתרת':'הערה'}: ${esc(note.note)}</small>`:''}</span>
+        <b style="color:${color(num(x.score))}">${x.score??'—'}</b></div>`;}).join('')||'אין עדיין מבחנים')+'</section>';
+    const d=bg.data?.data;
+    if(bg.error)return say('לא ניתן לטעון בגרויות: '+bg.error.message);
+    if(!d||!Object.keys(d).some(k=>k!=='level'&&d[k]))return $('card').insertAdjacentHTML('beforeend','<section>אין ציוני בגרות</section>');
+    const level=+d.level===4?4:3;
+    let sum=0,done=0;
+    const rows=UNITS[level].map(([c,w])=>{
+      const f=finalOf(d,c); if(f!==null){sum+=f*w;done++;}
+      const part=k=>esc(d[c+k]||'—');
+      return `<div class="row"><span>שאלון ${c} (${Math.round(w*100)}%)${c==='35172'?'':`<br><small>מגן: ${part('m')}, בחינה: ${part('e')}</small>`}</span>
+        <b style="color:${color(f)}">${f??esc(d[c]||'—')}</b></div>`;}).join('');
+    $('card').insertAdjacentHTML('beforeend',`<section><h2>בגרויות (${level} יחידות)</h2>${rows}
+      <p><b>${done===UNITS[level].length?'ציון משוקלל':'נקודות שנצברו מתוך 100'}: ${done?Math.round(sum):'—'}</b></p></section>`);
+  };
+  $('q').focus();
 }
 
 start();
