@@ -133,7 +133,7 @@ async function studentView() {
   const forms = Object.fromEntries(extraRows.map(x => [x.title, x.form_path]));
   const notes = Object.fromEntries(((await sb.from('notes').select('*')).data || []).map(n => [n.result_id, n.note]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
-    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${notes[r.id] ? `<br><small>הערה: ${esc(notes[r.id])}</small>` : ''}</span><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
+    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${r.exam_date ? `<br><small>תאריך: ${r.exam_date.split('-').reverse().join('.')}</small>` : ''}${notes[r.id] ? `<br><small>הערה: ${esc(notes[r.id])}</small>` : ''}</span><b>ציון: </b><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
      ${forms[r.title] ? `<button data-path="${esc(forms[r.title])}">טופס המבחן</button>` : ''}
      ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
@@ -219,7 +219,7 @@ async function uploadView(){
   let pdf, bytes, N=0, meta=[], history=[], list=[], taken=new Set(), cache={}, editing=null;
   const skip=new Set();
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="k"><option>מבחן</option><option>בוחן</option></select>
-    <input id="t" placeholder="שם המבחן"><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
+    <input id="t" placeholder="שם המבחן"><label>תאריך המבחן<input id="d" type="date"></label><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
     <label>סריקת המבחנים<input id="file" type="file" accept="application/pdf"></label>
     <label>טופס המבחן (לא חובה)<input id="formfile" type="file" accept="application/pdf"></label>
     <label>פתרון המבחן (לא חובה)<input id="solfile" type="file" accept="application/pdf"></label>
@@ -359,7 +359,7 @@ async function uploadView(){
         const path=`${m.id}/${crypto.randomUUID()}.pdf`;
         let {error}=await sb.storage.from('exams').upload(path,blob);
         if(!error){
-          const added=await sb.from('results').insert({student_id:m.id,kind:$('k').value,title,score:m.score?+m.score:null,file_path:path}).select('id').single();
+          const added=await sb.from('results').insert({student_id:m.id,kind:$('k').value,title,score:m.score?+m.score:null,file_path:path,exam_date:$('d').value||null}).select('id').single();
           error=added.error;
           if(error)await sb.storage.from('exams').remove([path]);
           else if(m.note?.trim()){
@@ -375,7 +375,7 @@ async function uploadView(){
     say(errors.length?errors.join(' | '):'הכול נשמר ✓');
   };
   async function saveExtras(title){
-    const row={title}, fresh=[];
+    const row={title,class_name:$('c').value}, fresh=[];
     for(const [input,col] of [['formfile','form_path'],['solfile','file_path']]){
       const f=$(input).files[0]; if(!f)continue;
       const path=`solutions/${crypto.randomUUID()}.pdf`;
@@ -418,7 +418,7 @@ async function uploadView(){
       pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
       pdf=await pdfjsLib.getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;
       N=pdf.numPages;cache={};history=[];skip.clear();picked=null;meta=found;editing=data;taken=new Set();
-      $('k').value=data[0].kind;lockFields(true);draw();
+      $('k').value=data[0].kind;$('d').value=data[0].exam_date||'';lockFields(true);draw();
       say('מצב עריכה: תקן ולחץ "שמור הכול". ליציאה בלי לשמור לחץ על לשונית "העלאה"');
     }catch(err){say('לא ניתן לפתוח לעריכה: '+err.message);}
   }
@@ -443,7 +443,7 @@ async function uploadView(){
         fresh.push(path);
       }
       for(const [i,m] of todo.entries()){
-        const r=await sb.from('results').upsert({student_id:m.id,title,kind:$('k').value,score:m.score===''||m.score===undefined?null:+m.score,file_path:fresh[i]},{onConflict:'student_id,title'}).select('id').single();
+        const r=await sb.from('results').upsert({student_id:m.id,title,kind:$('k').value,score:m.score===''||m.score===undefined?null:+m.score,file_path:fresh[i],exam_date:$('d').value||null},{onConflict:'student_id,title'}).select('id').single();
         if(r.error)throw r.error;
         written=true;
         const note=(m.note||'').trim();
@@ -464,7 +464,7 @@ async function uploadView(){
 }
 
 async function gradesView(){
-  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section><button id="wipescans">מחק את סריקות התלמידים במבחן הזה (הציונים נשמרים)</button></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
   nav(); logoutButton();
   library();
   let list=[], all=[], notes={};
@@ -490,6 +490,15 @@ async function gradesView(){
     draw();
   }
   $('c').onchange=load; $('t').onchange=draw;
+  $('wipescans').onclick=async()=>{
+    const rows=all.filter(r=>r.title===$('t').value&&r.file_path);
+    if(!rows.length)return say('אין סריקות למחוק');
+    if(!confirm(`למחוק ${rows.length} סריקות? אי אפשר לשחזר.`))return;
+    let {error}=await sb.storage.from('exams').remove(rows.map(r=>r.file_path));
+    if(!error)({error}=await sb.from('results').update({file_path:null}).in('id',rows.map(r=>r.id)));
+    if(error)return say(error.message);
+    say('הסריקות נמחקו, הציונים נשמרו'); load();
+  };
   $('table').onchange=async e=>{
     const sid=e.target.dataset.note||e.target.dataset.hide;
     if(sid){
@@ -624,7 +633,7 @@ async function solutionPanel(){
     const path=`solutions/${crypto.randomUUID()}.pdf`;
     let {error}=await sb.storage.from('exams').upload(path,file);
     if(!error){
-      ({error}=await sb.from('solutions').upsert({title,file_path:path}));
+      ({error}=await sb.from('solutions').upsert({title,file_path:path,class_name:$('c').value}));
       await sb.storage.from('exams').remove([error?path:data?.file_path].filter(Boolean));
     }
     say(error?'שגיאה: '+error.message:'הפתרון נשמר ✓'); solutionPanel();
@@ -720,10 +729,10 @@ if('serviceWorker' in navigator && location.protocol==='https:') navigator.servi
 
 // Scans older than four months are removed; grades stay
 async function cleanup(){
-  const limit=new Date(); limit.setMonth(limit.getMonth()-4);
+  const limit=new Date(); limit.setMonth(limit.getMonth()-3);
   const {data,error}=await sb.from('results').select('id,file_path').not('file_path','is',null).lt('created_at',limit.toISOString()).limit(1000);
   if(error||!data.length)return;
-  if(!confirm(`יש ${data.length} סריקות בנות יותר מ-4 חודשים. למחוק אותן? הציונים נשמרים, אבל את הקבצים אי אפשר לשחזר. לגיבוי קודם לחץ "ביטול".`))return;
+  if(!confirm(`יש ${data.length} סריקות בנות יותר מ-3 חודשים. למחוק אותן? הציונים נשמרים, אבל את הקבצים אי אפשר לשחזר. לגיבוי קודם לחץ "ביטול".`))return;
   for(let i=0;i<data.length;i+=100){
     const part=data.slice(i,i+100);
     let {error}=await sb.storage.from('exams').remove(part.map(r=>r.file_path));
@@ -785,19 +794,29 @@ async function searchView(){
   $('q').focus();
 }
 
-// Every saved exam form and solution, even before any student has the exam
+// Every saved exam form and solution, with its class
 async function library(){
-  const {data,error}=await sb.from('solutions').select('*').order('title');
+  const [sol,res]=await Promise.all([sb.from('solutions').select('*').order('title'),sb.from('results').select('title,profiles(class_name)')]);
   if(!$('library'))return;
-  if(error)return say('שגיאה בטעינת הטפסים: '+error.message);
+  if(sol.error)return say('שגיאה בטעינת הטפסים: '+sol.error.message);
+  const classes=x=>x.class_name||[...new Set((res.data||[]).filter(r=>r.title===x.title).map(r=>r.profiles?.class_name))].join(', ')||'לא ידועה';
   const button=(path,label)=>path?`<button data-file="${esc(path)}">${label}</button>`:'';
-  $('library').innerHTML='<h2>טפסים ופתרונות שמורים</h2>'+(data.map(x=>`<div class="row"><span>${esc(x.title)}</span>${button(x.form_path,'טופס המבחן')}${button(x.file_path,'פתרון')}</div>`).join('')||'אין עדיין קבצים שמורים');
+  $('library').innerHTML='<h2>טפסים ופתרונות שמורים</h2>'+(sol.data.map((x,i)=>`<div class="row"><span>${esc(x.title)} <small>· כיתה ${esc(classes(x))}</small></span>${button(x.form_path,'טופס המבחן')}${button(x.file_path,'פתרון')}<button data-remove="${i}">מחק</button></div>`).join('')||'אין עדיין קבצים שמורים');
   $('library').onclick=async e=>{
-    const path=e.target.dataset.file; if(!path)return;
-    const w=window.open();
-    const {data:u,error}=await sb.storage.from('exams').createSignedUrl(path,120);
-    if(error){w?.close();return say(error.message);}
-    w?w.location=u.signedUrl:location.href=u.signedUrl;
+    const {file,remove}=e.target.dataset;
+    if(file){
+      const w=window.open();
+      const {data:u,error}=await sb.storage.from('exams').createSignedUrl(file,120);
+      if(error){w?.close();return say(error.message);}
+      w?w.location=u.signedUrl:location.href=u.signedUrl;
+    }else if(remove){
+      const x=sol.data[remove];
+      if(!confirm(`למחוק את הטופס והפתרון של "${x.title}"? אי אפשר לשחזר. הציונים והסריקות של התלמידים נשארים.`))return;
+      const paths=[x.form_path,x.file_path].filter(Boolean);
+      if(paths.length){const {error}=await sb.storage.from('exams').remove(paths);if(error)return say(error.message);}
+      const {error}=await sb.from('solutions').delete().eq('title',x.title);
+      say(error?error.message:'הקבצים נמחקו'); gradesView();
+    }
   };
 }
 
