@@ -128,11 +128,14 @@ function passwordView() {
 async function studentView() {
   const { data, error } = await sb.from('results').select('*').eq('student_id', me.id).order('created_at', { ascending: false });
   if (error) return say(error.message);
-  const sols = Object.fromEntries(((await sb.from('solutions').select('*')).data || []).map(x => [x.title, x.file_path]));
+  const extraRows = (await sb.from('solutions').select('*')).data || [];
+  const sols = Object.fromEntries(extraRows.map(x => [x.title, x.file_path]));
+  const forms = Object.fromEntries(extraRows.map(x => [x.title, x.form_path]));
   const notes = Object.fromEntries(((await sb.from('notes').select('*')).data || []).map(n => [n.result_id, n.note]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
     `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${notes[r.id] ? `<br><small>הערה: ${esc(notes[r.id])}</small>` : ''}</span><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
+     ${forms[r.title] ? `<button data-path="${esc(forms[r.title])}">טופס המבחן</button>` : ''}
      ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
   logoutButton();
   await studentBagrut();
@@ -213,11 +216,14 @@ const byName=(a,b)=>a.full_name.localeCompare(b.full_name,'he');
 const students=async c=>((await sb.from('profiles').select('*').eq('role','student').eq('class_name',c)).data||[]).sort(byName);
 
 async function uploadView(){
-  let pdf, bytes, N=0, meta=[], history=[], list=[], taken=new Set(), cache={};
+  let pdf, bytes, N=0, meta=[], history=[], list=[], taken=new Set(), cache={}, editing=null;
   const skip=new Set();
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="k"><option>מבחן</option><option>בוחן</option></select>
     <input id="t" placeholder="שם המבחן"><label>דפים לכל תלמיד<input id="n" type="number" min="1" value="4"></label>
-    <input id="file" type="file" accept="application/pdf"></section><div id="cards" class="two"></div><button id="save">שמור הכול</button> <button id="undo" style="position:fixed;left:76px;bottom:16px;height:48px;z-index:5">↶ בטל פעולה</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
+    <label>סריקת המבחנים<input id="file" type="file" accept="application/pdf"></label>
+    <label>טופס המבחן (לא חובה)<input id="formfile" type="file" accept="application/pdf"></label>
+    <label>פתרון המבחן (לא חובה)<input id="solfile" type="file" accept="application/pdf"></label>
+    <button id="open">ערוך מבחן שכבר נשמר</button></section><div id="cards" class="two"></div><button id="save">שמור הכול</button> <button id="undo" style="position:fixed;left:76px;bottom:16px;height:48px;z-index:5">↶ בטל פעולה</button><p id="msg2" role="status" style="font-weight:600;background:var(--card)"></p>`;
   nav(); logoutButton();
   const page=i=>cache[i]||=(async()=>{
     const p=await pdf.getPage(i+1), v=p.getViewport({scale:1000/p.getViewport({scale:1}).width});
@@ -234,7 +240,7 @@ async function uploadView(){
   async function refresh(){
     list=await students($('c').value);
     const {data}=await sb.from('results').select('student_id').eq('title',$('t').value.trim());
-    taken=new Set((data||[]).map(r=>r.student_id)); draw();
+    taken=new Set(editing?[]:(data||[]).map(r=>r.student_id)); draw();
   }
   function draw(){
     $('cards').innerHTML=meta.map((m,j)=>{return `<section data-j="${j}">
@@ -314,10 +320,11 @@ async function uploadView(){
   };
   $('c').onchange=()=>{meta.forEach(m=>delete m.id);refresh();};
   $('t').onchange=refresh;
-  $('n').onchange=()=>pdf&&split();
+  $('n').onchange=()=>pdf&&!editing&&split();
   $('k').onchange=()=>{$('n').value=$('k').value==='בוחן'?1:4;pdf&&split();};
   $('file').onchange=async e=>{
     const file=e.target.files[0];if(!file)return;
+    editing=null;lockFields(false);
     if(!window.pdfjsLib||!window.PDFLib)return say('רכיבי ה-PDF לא נטענו, רענן את הדף');
     say('טוען...');
     try{
@@ -330,8 +337,12 @@ async function uploadView(){
   $('save').onclick=async e=>{
     const title=$('t').value.trim();
     if(!title)return say('חסר שם מבחן');
+    if(editing)return saveEdit(e.target);
     const todo=meta.map((m,j)=>[m,j]).filter(([m,j])=>m.id&&!m.saved&&pages(j).length);
-    if(!todo.length)return say('אין מבחנים משויכים לשמירה');
+    if(!todo.length){
+      if($('formfile').files[0]||$('solfile').files[0])return say(await saveExtras(title)||'הטופס והפתרון נשמרו ✓');
+      return say('אין מבחנים משויכים לשמירה');
+    }
     if(new Set(todo.map(([m])=>m.id)).size<todo.length)return say('תלמיד שובץ פעמיים');
     if(todo.some(([m])=>m.score&&(+m.score<0||+m.score>100)))return say('ציון חייב להיות בין 0 ל-100');
     const missing=todo.filter(([m])=>!m.score).length;
@@ -358,10 +369,97 @@ async function uploadView(){
         }
         if(error)errors.push(`מבחן ${j+1}: ${error.message}`);else m.saved=true;
       }
+      const extra=await saveExtras(title); if(extra)errors.push(extra);
     }catch(err){errors.push(err.message);}
     e.target.disabled=false;draw();
     say(errors.length?errors.join(' | '):'הכול נשמר ✓');
   };
+  async function saveExtras(title){
+    const row={title}, fresh=[];
+    for(const [input,col] of [['formfile','form_path'],['solfile','file_path']]){
+      const f=$(input).files[0]; if(!f)continue;
+      const path=`solutions/${crypto.randomUUID()}.pdf`;
+      const {error}=await sb.storage.from('exams').upload(path,f);
+      if(error)return 'טופס/פתרון לא עלו: '+error.message;
+      row[col]=path;fresh.push(path);
+    }
+    if(!fresh.length)return '';
+    const {data:old}=await sb.from('solutions').select('*').eq('title',title).maybeSingle();
+    const {error}=await sb.from('solutions').upsert(row);
+    if(error){await sb.storage.from('exams').remove(fresh);return 'טופס/פתרון לא נשמרו: '+error.message;}
+    const stale=['form_path','file_path'].filter(c=>row[c]&&old?.[c]).map(c=>old[c]);
+    if(stale.length)await sb.storage.from('exams').remove(stale);
+    $('formfile').value=$('solfile').value='';
+    return '';
+  }
+  const lockFields=on=>{$('c').disabled=$('t').disabled=$('k').disabled=$('n').disabled=on;};
+  async function openSaved(){
+    const title=$('t').value.trim();
+    if(!title)return say('כתוב את שם המבחן ואת הכיתה, ואז לחץ שוב');
+    say('טוען מבחנים שמורים...');
+    try{
+      list=await students($('c').value);
+      const {data,error}=await sb.from('results').select('*').eq('title',title).in('student_id',list.map(s=>s.id)).not('file_path','is',null);
+      if(error)throw error;
+      if(!data.length)return say('אין סריקות שמורות בשם הזה בכיתה הזו');
+      const notes=await everything('notes','result_id');
+      data.sort((a,b)=>list.findIndex(s=>s.id===a.student_id)-list.findIndex(s=>s.id===b.student_id));
+      const all=await PDFLib.PDFDocument.create(), found=[];
+      for(const r of data){
+        const file=await sb.storage.from('exams').download(r.file_path);
+        if(file.error)throw file.error;
+        const doc=await PDFLib.PDFDocument.load(await file.data.arrayBuffer());
+        const start=all.getPageCount();
+        (await all.copyPages(doc,doc.getPageIndices())).forEach(p=>all.addPage(p));
+        const n=notes.find(x=>x.result_id===r.id);
+        found.push({id:r.student_id,score:r.score??'',note:n?.note??'',hidden:!!n?.hidden,pages:Array.from({length:all.getPageCount()-start},(_,i)=>start+i)});
+      }
+      bytes=await all.save();
+      pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+      pdf=await pdfjsLib.getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;
+      N=pdf.numPages;cache={};history=[];skip.clear();picked=null;meta=found;editing=data;taken=new Set();
+      $('k').value=data[0].kind;lockFields(true);draw();
+      say('מצב עריכה: תקן ולחץ "שמור הכול". ליציאה בלי לשמור לחץ על לשונית "העלאה"');
+    }catch(err){say('לא ניתן לפתוח לעריכה: '+err.message);}
+  }
+  async function saveEdit(button){
+    const title=$('t').value.trim(), todo=meta.filter((m,j)=>pages(j).length);
+    if(todo.some(m=>!m.id))return say('בעריכה צריך לשייך כל מבחן לתלמיד, אחרת הדפים יאבדו');
+    if(new Set(todo.map(m=>m.id)).size<todo.length)return say('תלמיד שובץ פעמיים');
+    if(todo.some(m=>m.score!==''&&!(+m.score>=0&&+m.score<=100)))return say('ציון חייב להיות בין 0 ל-100');
+    const gone=editing.filter(r=>!todo.some(m=>m.id===r.student_id));
+    if(!confirm(`לשמור את השינויים? דפים שסומנו "דלג" יימחקו.${gone.length?` ${gone.length} תלמידים שנשארו בלי מבחן יאבדו גם את הציון.`:''}`))return;
+    button.disabled=true;
+    const fresh=[];let written=false;
+    try{
+      const src=await PDFLib.PDFDocument.load(bytes);
+      for(const m of todo){
+        say(`מעלה ${fresh.length+1} מתוך ${todo.length}...`);
+        const out=await PDFLib.PDFDocument.create();
+        (await out.copyPages(src,pages(meta.indexOf(m)))).forEach(p=>out.addPage(p));
+        const path=`${m.id}/${crypto.randomUUID()}.pdf`;
+        const {error}=await sb.storage.from('exams').upload(path,new Blob([await out.save()],{type:'application/pdf'}));
+        if(error)throw error;
+        fresh.push(path);
+      }
+      for(const [i,m] of todo.entries()){
+        const r=await sb.from('results').upsert({student_id:m.id,title,kind:$('k').value,score:m.score===''||m.score===undefined?null:+m.score,file_path:fresh[i]},{onConflict:'student_id,title'}).select('id').single();
+        if(r.error)throw r.error;
+        written=true;
+        const note=(m.note||'').trim();
+        const n=note?await sb.from('notes').upsert({result_id:r.data.id,note,hidden:!!m.hidden}):await sb.from('notes').delete().eq('result_id',r.data.id);
+        if(n.error)throw n.error;
+      }
+      if(gone.length){const d=await sb.from('results').delete().in('id',gone.map(r=>r.id));if(d.error)throw d.error;}
+      await sb.storage.from('exams').remove(editing.map(r=>r.file_path));
+      const extra=await saveExtras(title);
+      await uploadView();say(extra||'השינויים נשמרו ✓');
+    }catch(err){
+      if(!written&&fresh.length)await sb.storage.from('exams').remove(fresh);
+      button.disabled=false;say('השמירה לא הושלמה: '+err.message+'. אפשר ללחוץ שוב');
+    }
+  }
+  $('open').onclick=openSaved;
   refresh();
 }
 
@@ -516,8 +614,8 @@ async function solutionPanel(){
   const {data,error}=await sb.from('solutions').select('*').eq('title',title).maybeSingle();
   if(title!==$('t')?.value)return;
   if(error){box.innerHTML='';return say('שגיאה (הרצת את 05-solutions.sql?): '+error.message);}
-  box.innerHTML=`<b>פתרון המבחן:</b> ${data?'הועלה ✓ <button id="see">צפייה</button> <button id="drop">הסר</button>':'טרם הועלה'}
-    <label>${data?'החלפת הקובץ':'העלאת PDF'}<input id="solfile" type="file" accept="application/pdf"></label>`;
+  box.innerHTML=`<b>פתרון המבחן:</b> ${data?.file_path?'הועלה ✓ <button id="see">צפייה</button> <button id="drop">הסר</button>':'טרם הועלה'}
+    <label>${data?.file_path?'החלפת הקובץ':'העלאת PDF'}<input id="solfile" type="file" accept="application/pdf"></label>`;
   $('solfile').onchange=async e=>{
     const file=e.target.files[0]; if(!file)return;
     if(file.size>5242880)return say('הקובץ גדול מ-5MB');
@@ -530,7 +628,7 @@ async function solutionPanel(){
     }
     say(error?'שגיאה: '+error.message:'הפתרון נשמר ✓'); solutionPanel();
   };
-  if(!data)return;
+  if(!data?.file_path)return;
   $('see').onclick=async()=>{
     const w=window.open();
     const {data:u,error}=await sb.storage.from('exams').createSignedUrl(data.file_path,120);
@@ -539,7 +637,7 @@ async function solutionPanel(){
   };
   $('drop').onclick=async()=>{
     if(!confirm('להסיר את הפתרון?'))return;
-    const {error}=await sb.from('solutions').delete().eq('title',title);
+    const {error}=await sb.from('solutions').update({file_path:null}).eq('title',title);
     if(error)return say(error.message);
     await sb.storage.from('exams').remove([data.file_path]); solutionPanel();
   };
@@ -579,7 +677,7 @@ async function backup(e){
     const keys=['level','35172',...CODES.slice(1).flatMap(c=>[c+'m',c+'e'])];
     zip.file('bagrut.csv',csv([['שם','כיתה',...keys],...bagrut.map(b=>[who[b.student_id]?.full_name,who[b.student_id]?.class_name,...keys.map(k=>b.data[k])])]));
     const files=[...results.filter(r=>r.file_path).map(r=>[r.file_path,`${clean(who[r.student_id]?.class_name)}/${clean(who[r.student_id]?.username+' '+who[r.student_id]?.full_name)}/${clean(r.title)}.pdf`]),
-      ...solutions.map(s=>[s.file_path,`פתרונות/${clean(s.title)}.pdf`])];
+      ...solutions.flatMap(s=>[[s.file_path,`פתרונות/${clean(s.title)}.pdf`],[s.form_path,`טפסים/${clean(s.title)}.pdf`]]).filter(x=>x[0])];
     let failed=0;
     for(const [i,[path,name]] of files.entries()){
       say(`מוריד קובץ ${i+1} מתוך ${files.length}...`);
