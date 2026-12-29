@@ -464,8 +464,9 @@ async function uploadView(){
 }
 
 async function gradesView(){
-  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table" class="two"></section>`;
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
   nav(); logoutButton();
+  library();
   let list=[], all=[], notes={};
   const draw=()=>{
     solutionPanel();
@@ -782,6 +783,22 @@ async function searchView(){
       <p><b>${done===UNITS[level].length?'ציון משוקלל':'נקודות שנצברו מתוך 100'}: ${done?Math.round(sum):'—'}</b></p></section>`);
   };
   $('q').focus();
+}
+
+// Every saved exam form and solution, even before any student has the exam
+async function library(){
+  const {data,error}=await sb.from('solutions').select('*').order('title');
+  if(!$('library'))return;
+  if(error)return say('שגיאה בטעינת הטפסים: '+error.message);
+  const button=(path,label)=>path?`<button data-file="${esc(path)}">${label}</button>`:'';
+  $('library').innerHTML='<h2>טפסים ופתרונות שמורים</h2>'+(data.map(x=>`<div class="row"><span>${esc(x.title)}</span>${button(x.form_path,'טופס המבחן')}${button(x.file_path,'פתרון')}</div>`).join('')||'אין עדיין קבצים שמורים');
+  $('library').onclick=async e=>{
+    const path=e.target.dataset.file; if(!path)return;
+    const w=window.open();
+    const {data:u,error}=await sb.storage.from('exams').createSignedUrl(path,120);
+    if(error){w?.close();return say(error.message);}
+    w?w.location=u.signedUrl:location.href=u.signedUrl;
+  };
 }
 
 start();
