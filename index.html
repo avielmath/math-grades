@@ -467,14 +467,22 @@ async function uploadView(){
   });
 }
 
+// How many students fall in each color band
+function distribution(rows){
+  const v=rows.map(r=>num(r.score)).filter(x=>x!==null);
+  const bands=[['80-100',80,x=>x>=80],['60-79',60,x=>x>=60&&x<80],['0-59',0,x=>x<60]].map(([label,low,test])=>[label,color(low),v.filter(test).length]);
+  const max=Math.max(1,...bands.map(b=>b[2])), missing=rows.length-v.length;
+  $('dist').innerHTML=bands.map(([label,c,n])=>`<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><bdi style="width:64px">${label}</bdi>
+    <div style="flex:1"><div style="width:${n/max*100}%;height:18px;border-radius:4px;background:${c}"></div></div><b style="width:90px">${n} תלמידים</b></div>`).join('')
+    +(missing?`<small>בלי ציון: ${missing}</small><br>`:'');
+}
 async function gradesView(){
   $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="t" hidden></select></section><section id="exams"></section>
-    <section id="actions" hidden><h2 id="summary"></h2><button id="pages">עריכת דפים ושיוך</button> <button id="kill">מחק את המבחן לגמרי</button></section><section id="scans"><button id="wipescans">מחק את סריקות התלמידים במבחן הזה (הציונים נשמרים)</button></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
+    <section id="actions" hidden><h2 id="summary"></h2><div id="dist"></div><button id="pages">עריכת דפים ושיוך</button> <button id="kill">מחק את המבחן לגמרי</button></section><section id="scans"><button id="wipescans">מחק את סריקות התלמידים במבחן הזה (הציונים נשמרים)</button></section><section id="table" class="two"></section><section id="library"></section>`;
   nav(); logoutButton();
   library();
   let list=[], all=[], notes={};
   const draw=()=>{
-    solutionPanel();
     const rows=all.filter(r=>r.title===$('t').value);
     const average=title=>{const v=all.filter(r=>r.title===title).map(r=>num(r.score)).filter(x=>x!==null);return v.length?Math.round(v.reduce((a,b)=>a+b,0)/v.length):'—';};
     $('exams').innerHTML='<h2>מבחנים בכיתה</h2>'+([...new Set(all.map(r=>r.title))].map(title=>{const g=all.filter(r=>r.title===title);
@@ -482,6 +490,7 @@ async function gradesView(){
     $('actions').hidden=$('scans').hidden=!rows.length;
     $('table').hidden=!rows.length;
     $('summary').textContent=`${$('t').value} · ממוצע כיתתי: ${average($('t').value)}`;
+    distribution(rows);
     $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
       <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}" data-score>
       ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}
@@ -551,6 +560,7 @@ async function gradesView(){
     const {data,error}=await sb.from('results').upsert({student_id:id,title,kind,score:+v},{onConflict:'student_id,title'}).select().single();
     if(error)return say(error.message);
     all=all.filter(r=>r.id!==data.id).concat(data); say('נשמר ✓');
+    distribution(all.filter(r=>r.title===title));
     const marks=all.filter(r=>r.title===title).map(r=>num(r.score)).filter(x=>x!==null);
     $('summary').textContent=`${title} · ממוצע כיתתי: ${Math.round(marks.reduce((x,y)=>x+y,0)/marks.length)}`;
   };
@@ -655,40 +665,6 @@ async function studentBagrut(){
     <p><b>${done===UNITS[level].length?'ציון משוקלל':'נקודות שנצברו עד כה מתוך 100'}: ${done?Math.round(sum):'—'}</b></p></section>`);
 }
 
-async function solutionPanel(){
-  const box=$('sol'), title=$('t').value;
-  if(!title){box.innerHTML='';return;}
-  const {data,error}=await sb.from('solutions').select('*').eq('title',title).maybeSingle();
-  if(title!==$('t')?.value)return;
-  if(error){box.innerHTML='';return say('שגיאה (הרצת את 05-solutions.sql?): '+error.message);}
-  box.innerHTML=`<b>פתרון המבחן:</b> ${data?.file_path?'הועלה ✓ <button id="see">צפייה</button> <button id="drop">הסר</button>':'טרם הועלה'}
-    <label>${data?.file_path?'החלפת הקובץ':'העלאת PDF'}<input id="solfile" type="file" accept="application/pdf"></label>`;
-  $('solfile').onchange=async e=>{
-    const file=e.target.files[0]; if(!file)return;
-    if(file.size>5242880)return say('הקובץ גדול מ-5MB');
-    say('מעלה פתרון...');
-    const path=`solutions/${crypto.randomUUID()}.pdf`;
-    let {error}=await sb.storage.from('exams').upload(path,file);
-    if(!error){
-      ({error}=await sb.from('solutions').upsert({title,file_path:path,class_name:$('c').value}));
-      await sb.storage.from('exams').remove([error?path:data?.file_path].filter(Boolean));
-    }
-    say(error?'שגיאה: '+error.message:'הפתרון נשמר ✓'); solutionPanel();
-  };
-  if(!data?.file_path)return;
-  $('see').onclick=async()=>{
-    const w=window.open();
-    const {data:u,error}=await sb.storage.from('exams').createSignedUrl(data.file_path,120);
-    if(error){w?.close();return say(error.message);}
-    w?w.location=u.signedUrl:location.href=u.signedUrl;
-  };
-  $('drop').onclick=async()=>{
-    if(!confirm('להסיר את הפתרון?'))return;
-    const {error}=await sb.from('solutions').update({file_path:null}).eq('title',title);
-    if(error)return say(error.message);
-    await sb.storage.from('exams').remove([data.file_path]); solutionPanel();
-  };
-}
 
 async function everything(table,order){
   const out=[];
