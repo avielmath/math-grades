@@ -145,8 +145,9 @@ async function studentView() {
 }
 
 async function adminView() {
-  const { data, error } = await sb.from('profiles').select('*').eq('role', 'student').order('username');
+  const { data, error } = await sb.from('profiles').select('*').eq('role', 'student');
   if (error) return say(error.message);
+  data.sort(byName);
   const groups = CLASSES.map(c => [c, data.filter(s => s.class_name === c)]).filter(g => g[1].length);
   $('app').innerHTML = `<section><h2>הוספת תלמידים</h2>
       <select id="cls">${options}</select>
@@ -155,7 +156,7 @@ async function adminView() {
     groups.map(([c, list]) => `<section><details><summary>כיתה ${c} (${list.length})</summary>` +
       list.map(s => `<div class="row"><b dir="ltr">${esc(s.username)}</b><span>${esc(s.full_name)}${s.must_change ? ' (טרם בחר סיסמה)' : ''}</span>
         <button data-a="reset" data-id="${s.id}">איפוס</button><button data-a="rename" data-id="${s.id}">שם</button>
-        <button data-a="delete" data-id="${s.id}">מחיקה</button></div>`).join('') + '</details></section>').join('') +
+        <button data-a="delete" data-id="${s.id}">מחיקה</button></div>`).join('') + `<p><button data-wipe="${c}">מחק את כל כיתה ${c}</button></p></details></section>`).join('') +
     `<section><h2>העברת כיתה</h2>מכיתה <select id="from">${options}</select> לכיתה <select id="to">${options}</select> <button id="move">העבר</button></section>`;
   nav(); logoutButton(); extras();
   document.querySelectorAll('details').forEach(d=>d.classList.add('two'));
@@ -176,6 +177,21 @@ async function adminView() {
     if (confirm(`להעביר את כיתה ${$('from').value} לכיתה ${$('to').value}?`))
       run({ action: 'move_class', from: $('from').value, to: $('to').value }, e.target);
   };
+  document.querySelectorAll('[data-wipe]').forEach(b => b.onclick = async () => {
+    const c = b.dataset.wipe, list = data.filter(s => s.class_name === c);
+    const typed = prompt(`${list.length} תלמידים יימחקו לצמיתות, כולל ציונים, בגרויות וסריקות. מומלץ להוריד קודם גיבוי. לאישור הקלד את שם הכיתה: ${c}`);
+    if (typed === null) return;
+    if (typed.trim() !== c) return say('שם הכיתה לא תאם, לא נמחק כלום');
+    b.disabled = true;
+    let done = 0;
+    for (const s of list) {
+      say(`מוחק ${done + 1} מתוך ${list.length}...`);
+      if (!await call({ action: 'delete', id: s.id })) break;
+      done++;
+    }
+    await adminView();
+    if (done === list.length) say(`כיתה ${c} נמחקה`);
+  });
   document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
     const { a: action, id } = b.dataset;
     const s = data.find(x => x.id === id);
@@ -193,7 +209,8 @@ function nav(){
   });
   $('app').prepend(n);
 }
-const students=async c=>(await sb.from('profiles').select('*').eq('role','student').eq('class_name',c).order('username')).data||[];
+const byName=(a,b)=>a.full_name.localeCompare(b.full_name,'he');
+const students=async c=>((await sb.from('profiles').select('*').eq('role','student').eq('class_name',c)).data||[]).sort(byName);
 
 async function uploadView(){
   let pdf, bytes, N=0, meta=[], history=[], list=[], taken=new Set(), cache={};
