@@ -48,7 +48,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const say = t => ['msg','msg2'].forEach(i => $(i) && ($(i).textContent = t));
 const options = CLASSES.map(c => `<option>${c}</option>`).join('');
-let me;
+let me, pendingEdit=null;
+const dmy = d => d ? d.split('-').reverse().map(Number).join('/') : '';
 
 async function call(body) {
   const { data, error } = await sb.functions.invoke('school', { body });
@@ -133,7 +134,7 @@ async function studentView() {
   const forms = Object.fromEntries(extraRows.map(x => [x.title, x.form_path]));
   const notes = Object.fromEntries(((await sb.from('notes').select('*')).data || []).map(n => [n.result_id, n.note]));
   $('app').innerHTML = `<section><h2>שלום ${esc(me.full_name)}</h2>` + (data.map(r =>
-    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${r.exam_date ? `<br><small>תאריך: ${r.exam_date.split('-').reverse().join('.')}</small>` : ''}${notes[r.id] ? `<br><small>הערה: ${esc(notes[r.id])}</small>` : ''}</span><b>ציון: </b><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
+    `<div class="row"><span>${esc(r.kind)}: ${esc(r.title)}${r.exam_date ? `<br><small>תאריך: ${dmy(r.exam_date)}</small>` : ''}${notes[r.id] ? `<br><small>הערת המורה: ${esc(notes[r.id])}</small>` : ''}</span><b>ציון: </b><b style="color:${color(num(r.score))}">${r.score ?? '—'}</b>
      ${r.file_path ? `<button data-path="${esc(r.file_path)}">המבחן שלי</button>` : ''}
      ${forms[r.title] ? `<button data-path="${esc(forms[r.title])}">טופס המבחן</button>` : ''}
      ${sols[r.title] ? `<button data-path="${esc(sols[r.title])}">פתרון</button>` : ''}</div>`).join('') || 'עדיין אין ציונים') + '</section>';
@@ -460,17 +461,27 @@ async function uploadView(){
     }
   }
   $('open').onclick=openSaved;
-  refresh();
+  refresh().then(()=>{
+    if(!pendingEdit)return;
+    $('c').value=pendingEdit.cls;$('t').value=pendingEdit.title;pendingEdit=null;openSaved();
+  });
 }
 
 async function gradesView(){
-  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> מבחן <select id="t"></select></section><section><button id="wipescans">מחק את סריקות התלמידים במבחן הזה (הציונים נשמרים)</button></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
+  $('app').innerHTML=`<section>כיתה <select id="c">${options}</select> <select id="t" hidden></select></section><section id="exams"></section>
+    <section id="actions" hidden><h2 id="summary"></h2><button id="pages">עריכת דפים ושיוך</button> <button id="kill">מחק את המבחן לגמרי</button></section><section id="scans"><button id="wipescans">מחק את סריקות התלמידים במבחן הזה (הציונים נשמרים)</button></section><section id="sol"></section><section id="table" class="two"></section><section id="library"></section>`;
   nav(); logoutButton();
   library();
   let list=[], all=[], notes={};
   const draw=()=>{
     solutionPanel();
     const rows=all.filter(r=>r.title===$('t').value);
+    const average=title=>{const v=all.filter(r=>r.title===title).map(r=>num(r.score)).filter(x=>x!==null);return v.length?Math.round(v.reduce((a,b)=>a+b,0)/v.length):'—';};
+    $('exams').innerHTML='<h2>מבחנים בכיתה</h2>'+([...new Set(all.map(r=>r.title))].map(title=>{const g=all.filter(r=>r.title===title);
+      return `<div class="row"><span><button data-exam="${esc(title)}" style="${title===$('t').value?'font-weight:700;border-width:3px':''}">${esc(title)}</button> <small>${esc(g[0].kind)} ${dmy(g.find(r=>r.exam_date)?.exam_date)} · ${g.length} תלמידים · ממוצע ${average(title)}</small></span></div>`;}).join('')||'אין עדיין מבחנים');
+    $('actions').hidden=$('scans').hidden=!rows.length;
+    $('table').hidden=!rows.length;
+    $('summary').textContent=`${$('t').value} · ממוצע כיתתי: ${average($('t').value)}`;
     $('table').innerHTML=rows.length?list.map(s=>{const r=rows.find(x=>x.student_id===s.id);return `<div class="row"><span>${esc(s.full_name)}</span>
       <input style="width:90px;margin:0" type="number" min="0" max="100" data-id="${s.id}" value="${r?.score??''}" data-score>
       ${r?.file_path?`<button data-view="${s.id}">צפייה</button>`:''}${r?`<button data-del="${s.id}">הסר</button>`:''}
@@ -486,10 +497,34 @@ async function gradesView(){
     all=ids.length?(await sb.from('results').select('*').in('student_id',ids).order('created_at',{ascending:false})).data||[]:[];
     try{notes=Object.fromEntries((await everything('notes','result_id')).map(n=>[n.result_id,n]));}
     catch(err){say('שגיאה בהערות (הרצת את 07-notes.sql?): '+err.message);}
-    $('t').innerHTML=[...new Set(all.map(r=>r.title))].map(t=>`<option>${esc(t)}</option>`).join('');
+    const current=$('t').value;
+    $('t').innerHTML='<option value=""></option>'+[...new Set(all.map(r=>r.title))].map(t=>`<option>${esc(t)}</option>`).join('');
+    if(all.some(r=>r.title===current))$('t').value=current;
     draw();
   }
   $('c').onchange=load; $('t').onchange=draw;
+  $('exams').onclick=e=>{const title=e.target.dataset.exam;if(title){$('t').value=title;draw();$('actions').scrollIntoView({behavior:'smooth'});}};
+  $('pages').onclick=()=>{
+    if(!all.some(r=>r.title===$('t').value&&r.file_path))return say('אין למבחן הזה סריקות לעריכה');
+    pendingEdit={cls:$('c').value,title:$('t').value};uploadView();
+  };
+  $('kill').onclick=async()=>{
+    const title=$('t').value, cls=$('c').value, rows=all.filter(r=>r.title===title);
+    if(!confirm(`למחוק לגמרי את "${title}" מכיתה ${cls}? יימחקו ${rows.length} ציונים, הערות וסריקות, וגם הטופס והפתרון אם אין כיתה אחרת עם המבחן. אי אפשר לשחזר.`))return;
+    try{
+      const paths=rows.map(r=>r.file_path).filter(Boolean);
+      if(paths.length){const d=await sb.storage.from('exams').remove(paths);if(d.error)throw d.error;}
+      const d=await sb.from('results').delete().in('id',rows.map(r=>r.id));if(d.error)throw d.error;
+      const other=await sb.from('results').select('id').eq('title',title).limit(1);if(other.error)throw other.error;
+      if(!other.data.length){
+        const sol=await sb.from('solutions').select('*').eq('title',title).maybeSingle();if(sol.error)throw sol.error;
+        const files=[sol.data?.form_path,sol.data?.file_path].filter(Boolean);
+        if(files.length){const x=await sb.storage.from('exams').remove(files);if(x.error)throw x.error;}
+        const x=await sb.from('solutions').delete().eq('title',title);if(x.error)throw x.error;
+      }
+      say('המבחן נמחק');gradesView();
+    }catch(err){say('המחיקה לא הושלמה: '+err.message);}
+  };
   $('wipescans').onclick=async()=>{
     const rows=all.filter(r=>r.title===$('t').value&&r.file_path);
     if(!rows.length)return say('אין סריקות למחוק');
@@ -516,6 +551,8 @@ async function gradesView(){
     const {data,error}=await sb.from('results').upsert({student_id:id,title,kind,score:+v},{onConflict:'student_id,title'}).select().single();
     if(error)return say(error.message);
     all=all.filter(r=>r.id!==data.id).concat(data); say('נשמר ✓');
+    const marks=all.filter(r=>r.title===title).map(r=>num(r.score)).filter(x=>x!==null);
+    $('summary').textContent=`${title} · ממוצע כיתתי: ${Math.round(marks.reduce((x,y)=>x+y,0)/marks.length)}`;
   };
   $('table').onclick=async e=>{
     const id=e.target.dataset.view||e.target.dataset.del; if(!id)return;
